@@ -391,7 +391,8 @@ public:
         if (r.path.startsWith("/api/") || r.path == "/mcp") {
             if (r.method != "POST")
                 return json(405, {{"error", "use POST"}}, {{"Allow", "POST"}});
-            m_writer.vault().refresh();
+            // No refresh here: each command refreshes right before it reads,
+            // and at 20,000 files a second one is a noticeable cost.
             return r.path == "/mcp" ? mcp(r, device) : api(QString::fromUtf8(r.path.mid(5)), r, device);
         }
         return json(404, {{"error", "Kin has nothing at " + QString::fromUtf8(r.path)}});

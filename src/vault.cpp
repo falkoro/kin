@@ -1,11 +1,12 @@
 #include "vault.h"
 
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QRegularExpression>
 #include <QStringDecoder>
 #include <algorithm>
+#include <dirent.h>
+#include <sys/stat.h>
 
 #include "dates.h"
 
@@ -36,6 +37,8 @@ bool near(const QString &a, const QString &b) {
 }
 
 QString plainFold(const QString &text) {
+    if (std::all_of(text.begin(), text.end(), [](QChar c) { return c.unicode() < 128; }))
+        return text.toLower();   // nothing to decompose; most lines, and much faster
     QString out;
     const QString decomposed = text.toLower().normalized(QString::NormalizationForm_KD);
     for (const QChar c : decomposed) {
@@ -117,26 +120,36 @@ QString Vault::phoneDigits(const QString &phone) {
 Vault::Vault(const QString &folder) : m_folder(folder) {}
 
 void Vault::refresh() {
+    // Plain stat calls rather than QFileInfo: at 20,000 files the
+    // QDateTime work alone cost more than reading the directories.
     bool changed = false;
-    QSet<QString> seen;
+    int seen = 0;
+    const quint32 pass = ++m_pass;
     for (const QString &sub : {QString("people"), QString("orgs")}) {
-        QDirIterator it(m_folder + '/' + sub, {"*.md"}, QDir::Files | QDir::Hidden);
-        while (it.hasNext()) {
-            it.next();
-            const QFileInfo info = it.fileInfo();
-            const QString name = info.fileName();
-            if (name.startsWith('.'))
+        DIR *dir = opendir(QFile::encodeName(m_folder + '/' + sub).constData());
+        if (!dir)
+            continue;
+        while (const dirent *d = readdir(dir)) {
+            const QString name = QFile::decodeName(d->d_name);
+            if (name.startsWith('.') || !name.endsWith(".md", Qt::CaseInsensitive))
                 continue;
+            struct stat st;
+            if (fstatat(dirfd(dir), d->d_name, &st, 0) != 0 || !S_ISREG(st.st_mode))
+                continue;
+            const qint64 modified = qint64(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
             const QString path = sub + '/' + name;
-            seen << path;
+            ++seen;
             auto cached = m_cache.find(path);
-            if (cached != m_cache.end() && cached->record.modified == info.lastModified() && cached->record.size == info.size())
+            if (cached != m_cache.end() && cached->record.modified == modified && cached->record.size == st.st_size) {
+                cached->pass = pass;
                 continue;
+            }
             changed = true;
             Cached entry;
+            entry.pass = pass;
             entry.record.path = path;
-            entry.record.modified = info.lastModified();
-            entry.record.size = info.size();
+            entry.record.modified = modified;
+            entry.record.size = st.st_size;
             entry.record.isOrg = sub == "orgs";
             auto problem = [&](const QString &message, int line = 0) { entry.problems << Problem{path, line, message}; };
             if (name.contains(".sync-conflict-") || name.contains("conflicted copy") || name.contains("(conflict")) {
@@ -144,7 +157,7 @@ void Vault::refresh() {
                 m_cache.insert(path, entry);
                 continue;
             }
-            QFile file(info.filePath());
+            QFile file(m_folder + '/' + path);
             if (!file.open(QIODevice::ReadOnly)) {
                 problem("can't be read: " + file.errorString());
                 m_cache.insert(path, entry);
@@ -180,7 +193,7 @@ void Vault::refresh() {
             }
             r.name = fm.scalar("name").trimmed();
             if (r.name.isEmpty())
-                r.name = info.completeBaseName();
+                r.name = name.chopped(3);
             r.kind = fm.scalar("kind");
             r.org = fm.scalar("org");
             static const QRegularExpression link("^\\[\\[([^\\]|]+)(\\|[^\\]]*)?\\]\\]$");
@@ -198,19 +211,22 @@ void Vault::refresh() {
             r.facts = person.facts();
             r.timeline = person.timeline();
             r.notes = person.notes();
+            for (const QString &n : names(r)) {
+                r.nameWords << foldWords(n);
+                QStringList sorted = r.nameWords.last();
+                sorted.sort();
+                r.foldedNames << sorted.join(' ');
+            }
             if (!r.rhythm.isEmpty() && !rhythmValid(r.rhythm))
                 problem("rhythm \"" + r.rhythm + "\" can't be read (try 3w, 1m or monthly)", fm.spans.value("rhythm").first + 1);
             entry.ok = true;
             m_cache.insert(path, entry);
         }
+        closedir(dir);
     }
-    for (auto it = m_cache.begin(); it != m_cache.end();) {
-        if (!seen.contains(it.key())) {
-            it = m_cache.erase(it);
-            changed = true;
-        } else {
-            ++it;
-        }
+    if (m_cache.size() != seen) {
+        changed = true;
+        m_cache.removeIf([pass](QHash<QString, Cached>::iterator it) { return it->pass != pass; });
     }
     if (changed || m_dirty || m_records.isEmpty())
         rebuild();
@@ -256,7 +272,7 @@ const Record *Vault::orgOf(const Record &record) const {
         return org;
     const QString folded = fold(record.org);
     for (const Record &r : m_records) {
-        if (r.isOrg && (fold(r.name) == folded || r.path == "orgs/" + record.org + ".md" || r.path == "orgs/" + slug(record.org) + ".md"))
+        if (r.isOrg && (r.foldedNames.value(0) == folded || r.path == "orgs/" + record.org + ".md" || r.path == "orgs/" + slug(record.org) + ".md"))
             return &r;
     }
     return nullptr;
@@ -279,9 +295,9 @@ QVector<Candidate> Vault::matchNames(const QString &who, const QVector<const Rec
         return {};
     for (const Record *r : pool) {
         bool done = false;
-        for (const QString &n : names(*r)) {
-            if (fold(n) == folded) {
-                exact << Candidate{r, n == r->name ? "name" : "alias"};
+        for (qsizetype i = 0; i < r->foldedNames.size(); ++i) {
+            if (r->foldedNames[i] == folded) {
+                exact << Candidate{r, i == 0 ? "name" : "alias"};
                 done = true;
                 break;
             }
@@ -290,8 +306,7 @@ QVector<Candidate> Vault::matchNames(const QString &who, const QVector<const Rec
             continue;
         // Every typed word is a whole word of the name ("Jan" in Jan Smit, not
         // in Jansen); failing that, the start of one, for a name half typed.
-        for (const QString &n : names(*r)) {
-            const QStringList theirs = foldWords(n);
+        for (const QStringList &theirs : r->nameWords) {
             const auto each = [&](auto match) {
                 return std::all_of(words.begin(), words.end(), [&](const QString &w) {
                     return std::any_of(theirs.begin(), theirs.end(), [&](const QString &t) { return match(t, w); });
@@ -310,8 +325,7 @@ QVector<Candidate> Vault::matchNames(const QString &who, const QVector<const Rec
         }
         if (done || !fuzzy)
             continue;
-        for (const QString &n : names(*r)) {
-            const QStringList theirs = foldWords(n);
+        for (const QStringList &theirs : r->nameWords) {
             int fuzzyWords = 0;
             const bool all = std::all_of(words.begin(), words.end(), [&](const QString &w) {
                 for (const QString &t : theirs) {
@@ -470,7 +484,7 @@ QVector<Owed> Vault::owed(QDate today) const {
 QVector<Quiet> Vault::quiet(QDate today, int limit) const {
     QVector<Quiet> out;
     for (const Record &r : m_records) {
-        if (r.isOrg || !rhythmValid(r.rhythm) || (r.pausedUntil.isValid() && r.pausedUntil > today) || r.timeline.isEmpty())
+        if (r.isOrg || r.rhythm.isEmpty() || !rhythmValid(r.rhythm) || (r.pausedUntil.isValid() && r.pausedUntil > today) || r.timeline.isEmpty())
             continue;
         std::optional<Entry> last;
         for (const Entry &e : r.timeline) {

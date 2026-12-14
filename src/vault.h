@@ -17,8 +17,9 @@ struct Record {   // a person or an org
     QVector<Fact> facts;
     QVector<Entry> timeline;
     QString notes;
-    QDateTime modified;
-    qint64 size = 0;
+    QStringList foldedNames;            // name then aliases, folded once at load for matching
+    QVector<QStringList> nameWords;     // the words of each, folded
+    qint64 modified = 0, size = 0;      // the file's time in nanoseconds, and its size, as last read
 };
 
 struct Problem { QString file; int line = 0; QString message; };
@@ -64,12 +65,13 @@ public:
     static QString phoneDigits(const QString &phone);
 
 private:
-    struct Cached { Record record; QVector<Problem> problems; bool ok = false; };
+    struct Cached { Record record; QVector<Problem> problems; bool ok = false; quint32 pass = 0; };
     void rebuild();
     QVector<Candidate> matchNames(const QString &who, const QVector<const Record *> &pool, bool fuzzy) const;
 
     QString m_folder;
     QHash<QString, Cached> m_cache;   // by path
+    quint32 m_pass = 0;   // which refresh() saw a file last
     QVector<Record> m_records;
     QHash<QString, int> m_byId;
     QVector<Problem> m_duplicates;
