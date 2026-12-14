@@ -137,6 +137,19 @@ def normal(value):
 
 
 class ServerTests(Served):
+    def test_sentence_opens_one_session_for_its_device(self):
+        other = subprocess.run([KIN, "token", "add", "desk", "--data", str(self.data)], env=self.env,
+                               capture_output=True, text=True).stdout.strip()
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "x", "version": "1"}}}
+        status, made = self.api("sentence", {"text": "Sanne: coffee"})
+        sid = made["sentence"]
+        self.assertEqual(post(f"{self.base}/mcp?sentence={sid}", init, other)[0], 404)
+        status, made = self.api("sentence", {"text": "Sanne: coffee"})
+        sid = made["sentence"]
+        self.assertEqual(post(f"{self.base}/mcp?sentence={sid}", init, self.token)[0], 200)
+        self.assertEqual(post(f"{self.base}/mcp?sentence={sid}", init, self.token)[0], 404)
+
     def test_health_open_rest_closed(self):
         with urllib.request.urlopen(self.base + "/health", timeout=10) as r:
             health = json.loads(r.read())

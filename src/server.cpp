@@ -354,7 +354,7 @@ public:
     }
 
 private:
-    struct Sentence { QString text, about; QDateTime at; };
+    struct Sentence { QString text, about, device; QDateTime at; };
     struct Session { std::unique_ptr<McpSession> mcp; QString device; QDateTime used; };
 
     static QString clientName(const Request &r) {
@@ -370,7 +370,7 @@ private:
             return json(400, {{"error", "the body is a JSON object"}});
         const QJsonObject args = doc.object();
         if (command == "sentence")
-            return sentence(args);
+            return sentence(args, device);
         if (!commandNames().contains(command))
             return json(404, {{"error", "there is no command \"" + command + "\""}});
         Actor actor;
@@ -385,13 +385,13 @@ private:
 
     // The window registers what was typed, and gives its agent an MCP
     // address with the id: the agent never gets to say what was typed.
-    Response sentence(const QJsonObject &args) {
+    Response sentence(const QJsonObject &args, const QString &device) {
         const QString text = args["text"].toString().trimmed();
         if (text.isEmpty() || text.size() > 2000)
             return json(400, {{"error", "a sentence is 1 to 2000 characters"}});
         expire();
         const QString id = randomId("s-");
-        m_sentences.insert(id, {text, args["about"].toString(), QDateTime::currentDateTime()});
+        m_sentences.insert(id, {text, args["about"].toString(), device, QDateTime::currentDateTime()});
         return json(200, {{"sentence", id}, {"mcp", "/mcp?sentence=" + id}});
     }
 
@@ -421,11 +421,13 @@ private:
             expire();
             McpContext context{m_writer, device, r.query.queryItemValue("scope") == "upkeep", {}, {}, {}, true};
             if (const QString s = r.query.queryItemValue("sentence"); !s.isEmpty()) {
-                if (!m_sentences.contains(s))
-                    return json(404, {{"error", "no sentence " + s + "; it may be over an hour old"}});
+                // A sentence opens one session, for the computer it was typed on.
+                const Sentence typed = m_sentences.take(s);
+                if (typed.text.isEmpty() || typed.device != device)
+                    return json(404, {{"error", "no sentence " + s + "; it may be over an hour old, or used already"}});
                 context.sentence = s;
-                context.sentenceQuote = m_sentences[s].text;
-                context.sentenceAt = m_sentences[s].at;
+                context.sentenceQuote = typed.text;
+                context.sentenceAt = typed.at;
             }
             const QString newId = randomId("m-");
             session = &m_sessions.emplace(newId, Session{std::make_unique<McpSession>(context), device, {}}).first->second;
