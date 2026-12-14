@@ -293,14 +293,7 @@ bool Journal::scrub(const QString &subject, const QStringList &names, QString *e
     // is linked to a change that is: it settles or undoes one, or one settles
     // or undoes it (each repeats the other's text). Someone merged into them
     // is them too, so their own earlier changes go as well.
-    QSet<QString> subjects{subject}, about, linked, undone;
-    // ponytail: an undone undo (a redo) of a merge still counts as undone here; it only widens what is scrubbed.
-    for (const QVector<Line> &lines : std::as_const(files)) {
-        for (const Line &l : lines) {
-            if (l.parsed && l.change.op == "undo" && l.change.status == "applied" && !l.change.undoes.isEmpty())
-                undone << l.change.undoes;
-        }
-    }
+    QSet<QString> subjects{subject}, about, linked;
     auto direct = [&](const Change &c) {
         const QString who = c.call["who"].toString().trimmed();
         return (!c.subject().isEmpty() && subjects.contains(c.subject())) || (!who.isEmpty() && subjects.contains(who))
@@ -316,7 +309,8 @@ bool Journal::scrub(const QString &subject, const QStringList &names, QString *e
                 if (!l.parsed)
                     continue;
                 const QString gone = c.call["gone"].toString();
-                if (c.op == "merge" && c.status == "applied" && !undone.contains(c.id) && !gone.isEmpty()
+                // A merge still stands unless a whole undo of it stands; a redone merge counts.
+                if (c.op == "merge" && c.status == "applied" && !undone(c.id) && !gone.isEmpty()
                     && subjects.contains(c.call["keep"].toString()) && !subjects.contains(gone)) {
                     subjects << gone;
                     grew = true;

@@ -1242,6 +1242,21 @@ private slots:
         QVERIFY(std::any_of(lines.begin(), lines.end(), [](const QString &l) { return l.contains("\"op\":\"seen\""); }));
     }
 
+    void forgetFollowsRedoneMerge() {
+        Board b;
+        put(b.dir.path(), "people/j-smit.md", jSmit);
+        QJsonObject payload = specPayload();
+        payload["who"] = "J. Smit";
+        payload["source"] = QJsonObject{{"kind", "said"}, {"quote", "J. Smit sold me the red van"}, {"at", "2026-12-14T09:12:00"}};
+        b.w().record(payload, Actor{}, kToday);
+        const Result m = b.w().merge("Jan Smit", "J. Smit", Actor{});
+        const Result u = b.w().undo(m.change, -1, Actor{});
+        QCOMPARE(b.w().undo(u.change, -1, Actor{}).status, QString("applied"));   // merged again
+        QCOMPARE(b.w().forget("Jan Smit", Actor{}, false, kToday).status, QString("applied"));
+        for (const QString &line : b.journalLines())
+            QVERIFY2(!line.contains("red van"), qPrintable(line));
+    }
+
     void forgetNamesBackupDate() {
         Board b;
         const Result on = b.w().forget("Sanne Bakker", Actor{}, true, kToday);
