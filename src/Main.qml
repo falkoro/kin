@@ -2,13 +2,14 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "Words.js" as Words
 
 ApplicationWindow {
     id: win
-    width: 960
-    height: 680
-    minimumWidth: 640
-    minimumHeight: 460
+    width: 1280
+    height: 800
+    minimumWidth: 960
+    minimumHeight: 600
     visible: true
     title: "Kin"
     color: theme.background
@@ -16,95 +17,274 @@ ApplicationWindow {
     Material.theme: theme.light ? Material.Light : Material.Dark
     Material.accent: theme.accent
     Material.background: theme.background
-    Material.foreground: theme.foreground
+    Material.foreground: theme.text
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
+    // Single keys rest while a text field has the keyboard.
+    readonly property bool typing: activeFocusItem instanceof TextInput
+    readonly property bool keys: !typing && !overlay.opened && !dialogOpen
+    property bool dialogOpen: false
+    property int page: 0          // 0 Today, 1 People, 2 Changes, 3 a person
+    property int pageBefore: 0
 
-    Shortcut { sequence: "?"; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequence: "Q"; onActivated: Qt.quit() }
-    Shortcut { sequence: "Space"; onActivated: backend.primaryAction() }
+    onActiveChanged: backend.active = active
+
+    function openPerson(id) {
+        if (page !== 3)
+            pageBefore = page;
+        backend.openPerson(id);
+        page = 3;
+        // From the search, the page's keys work at once.
+        content.forceActiveFocus();
+    }
+
+    Connections {
+        target: backend
+        function onAdded(id) { win.openPerson(id); }
+    }
+    function show(index) {
+        if (page === 3)
+            backend.closePerson();
+        page = index;
+        content.forceActiveFocus();
+    }
+    function goBack() {
+        if (page === 1 && people.searching && people.text !== "") {
+            people.clear();
+        } else if (typing) {
+            content.forceActiveFocus();
+        } else if (page === 3) {
+            show(pageBefore);
+        } else if (page === 1) {
+            people.clear();
+        }
+    }
+
+    Shortcut { sequence: "Space"; enabled: win.keys; onActivated: line.focusLine() }
+    Shortcut { sequence: "Esc"; enabled: !overlay.opened && !win.dialogOpen; onActivated: win.goBack() }
+    Shortcut { sequence: "?"; enabled: !win.typing && !win.dialogOpen; onActivated: overlay.opened ? overlay.close() : overlay.open() }
+    Shortcut { sequence: "Q"; enabled: win.keys; onActivated: Qt.quit() }
+    Shortcut { sequence: "T"; enabled: win.keys; onActivated: win.show(0) }
+    Shortcut { sequence: "P"; enabled: win.keys; onActivated: win.show(1) }
+    Shortcut { sequence: "C"; enabled: win.keys; onActivated: win.show(2) }
+    Shortcut { sequence: "/"; enabled: win.keys; onActivated: { win.show(1); people.focusSearch(); } }
+    Shortcut { sequence: "Ctrl+Z"; enabled: win.keys && backend.canUndo; onActivated: backend.undoLast() }
+    Shortcut { sequence: "Ctrl+Shift+Z"; enabled: win.keys && backend.canRedo; onActivated: backend.redo() }
+
+    Timer {
+        interval: 8000
+        running: backend.notice !== ""
+        onTriggered: backend.dismissNotice()
+    }
 
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
     Item {
+        id: content
         anchors.fill: parent
+        focus: true
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        // The app's one job goes here.
         ColumnLayout {
-            anchors.centerIn: parent
-            spacing: 24
+            anchors.fill: parent
+            anchors.margins: 28
+            anchors.topMargin: 20
+            spacing: 0
 
-            Label {
-                objectName: "count"
-                Layout.alignment: Qt.AlignHCenter
-                text: qsTr("%Ln presses", "", backend.count)
-                font.pixelSize: 32
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 28
+
+                Repeater {
+                    model: [qsTr("Today"), qsTr("People"), qsTr("Changes")]
+                    delegate: Label {
+                        required property string modelData
+                        required property int index
+                        readonly property bool current: win.page === index || (win.page === 3 && win.pageBefore === index)
+                        objectName: "tab" + index
+                        text: modelData
+                        font.pixelSize: theme.textSize + 8
+                        font.bold: current
+                        color: current ? theme.bright : theme.secondary
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.show(parent.index)
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Label {
+                    text: Words.longDate(backend.today, translator.language)
+                    color: theme.secondary
+                    font.pixelSize: theme.textSize + 2
+                }
             }
 
-            Button {
-                id: countButton
-                objectName: "countButton"
-                Layout.alignment: Qt.AlignHCenter
-                text: qsTr("Count")
-                highlighted: true
-                // Material.roundedScale isn't inherited, and takes a binding,
-                // not a literal number.
-                Material.roundedScale: theme.radius
-                focusPolicy: Qt.NoFocus
-                onClicked: backend.primaryAction()
-                // A highlighted button colors its caption by Material's own
-                // rule, not Material.foreground, so it can't read on every accent.
-                contentItem: Label {
-                    text: countButton.text
-                    font: countButton.font
-                    color: theme.accentForeground
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+            CommandLine {
+                id: line
+                Layout.fillWidth: true
+                Layout.topMargin: 20
+                about: win.page === 3 ? (backend.person.name || "") : ""
+                onLeave: content.forceActiveFocus()
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.topMargin: 14
+
+                StackLayout {
+                    anchors.fill: parent
+                    currentIndex: win.page
+                    visible: backend.online && backend.problem === ""
+
+                    TodayPage {
+                        active: win.page === 0 && win.keys
+                        onOpen: id => win.openPerson(id)
+                        onPutBack: text => line.put(text)
+                    }
+                    PeoplePage {
+                        id: people
+                        active: win.page === 1 && !win.dialogOpen && !overlay.opened
+                        onOpen: id => win.openPerson(id)
+                    }
+                    ChangesPage {
+                        active: win.page === 2 && win.keys
+                        onOpen: id => win.openPerson(id)
+                    }
+                    PersonPage {
+                        active: win.page === 3 && win.keys
+                        onOpen: id => win.openPerson(id)
+                        onGone: win.show(win.pageBefore)
+                    }
                 }
+
+                // Offline, or refused: nothing stale is shown, only why.
+                ColumnLayout {
+                    objectName: "offline"
+                    anchors.centerIn: parent
+                    width: Math.min(parent.width, 620)
+                    visible: !backend.online || backend.problem !== ""
+                    spacing: 12
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: backend.online ? backend.problem.charAt(0).toUpperCase() + backend.problem.slice(1) : qsTr("Can't reach Kin at %1.").arg(Words.ltr(backend.where))
+                        color: theme.bright
+                        font.pixelSize: theme.textSize + 8
+                        wrapMode: Text.Wrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Kin tries again every few seconds while this window is open. Nothing is shown until it answers, so nothing you see is out of date.")
+                        color: theme.secondary
+                        font.pixelSize: theme.textSize + 2
+                        wrapMode: Text.Wrap
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 14
+
+                Label {
+                    objectName: "status"
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    font.pixelSize: theme.textSize + 2
+                    color: backend.notice !== "" ? theme.accentText : theme.text
+                    text: {
+                        if (backend.notice !== "")
+                            return backend.notice;
+                        if (!backend.online || backend.problem !== "")
+                            return qsTr("Offline");
+                        if (win.page === 2)
+                            return qsTr("%Ln changes", "", backend.changeCount);
+                        const where = backend.remote ? qsTr("%Ln people on %1", "", backend.peopleCount)
+                                                     : qsTr("%Ln people in %1", "", backend.peopleCount);
+                        return win.page === 1 ? qsTr("%1, sorted by name").arg(where.arg(Words.ltr(backend.where))) : where.arg(Words.ltr(backend.where));
+                    }
+                }
+                KeyHint { key: "?"; word: qsTr("shortcuts") }
             }
         }
     }
 
+    KeysOverlay { id: overlay }
+
+    // Undo found the line edited since: both versions, and the choice.
     Popup {
-        id: help
-        objectName: "help"
+        id: conflict
+        objectName: "conflict"
+        property var versions: ({})
         anchors.centerIn: Overlay.overlay
+        width: Math.min(640, win.width - 80)
         modal: true
         focus: true
-        padding: 24
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+        padding: 28
+        onOpenedChanged: win.dialogOpen = opened
+        background: Rectangle { color: theme.pane; border.color: theme.rule; radius: theme.radius }
+
+        Connections {
+            target: backend
+            function onConflict(versions) {
+                conflict.versions = versions;
+                conflict.open();
+            }
         }
+        Shortcut { sequence: "1"; enabled: conflict.opened; onActivated: conflict.close() }
+        Shortcut { sequence: "2"; enabled: conflict.opened; onActivated: { backend.resolveConflict(true); conflict.close(); } }
 
         ColumnLayout {
-            spacing: 8
-            // A popup is not an Item and doesn't inherit the window's
-            // mirroring, so its content opts in.
+            width: parent.width
+            spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("That line was edited since Kin wrote it.")
+                font.pixelSize: theme.textSize + 4
+                font.bold: true
+                color: theme.bright
+                wrapMode: Text.Wrap
+            }
             Repeater {
-                model: [
-                    { keys: "Space", action: qsTr("Count one more") },
-                    { keys: "?", action: qsTr("Show or hide the shortcuts") },
-                    { keys: "Q", action: qsTr("Quit") }
-                ]
-                delegate: RowLayout {
+                model: conflict.versions.candidates || []
+                delegate: ColumnLayout {
                     required property var modelData
-                    spacing: 24
-
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label { text: qsTr("Yours, in %1").arg(modelData.file); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
                     Label {
-                        Layout.preferredWidth: 64
-                        text: modelData.keys
-                        color: theme.accent
-                        font.bold: true
+                        Layout.fillWidth: true
+                        text: modelData.now
+                        font.family: "monospace"
+                        font.pixelSize: theme.textSize + 1
+                        color: theme.text
+                        wrapMode: Text.WrapAnywhere
                     }
-                    Label { text: modelData.action }
+                    Label { text: qsTr("The old line"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
+                    Label {
+                        Layout.fillWidth: true
+                        text: modelData.undo === "" ? qsTr("(none: the line is taken out)") : modelData.undo
+                        font.family: "monospace"
+                        font.pixelSize: theme.textSize + 1
+                        color: theme.text
+                        wrapMode: Text.WrapAnywhere
+                    }
                 }
+            }
+            RowLayout {
+                spacing: 24
+                KeyHint { key: "1"; word: qsTr("Keep yours") }
+                KeyHint { key: "2"; word: qsTr("Put back the old line") }
+                KeyHint { key: "Esc"; word: qsTr("Cancel") }
             }
         }
     }

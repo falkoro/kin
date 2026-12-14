@@ -8,7 +8,10 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <algorithm>
 #include <cmath>
+
+#include "settings.h"
 
 namespace {
 
@@ -43,9 +46,13 @@ double luminance(const QColor &c) {
 
 } // namespace
 
-Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
+Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents,
+             const QString &shellConfig)
     : QObject(parent),
-      m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
+      m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory),
+      m_shellConfig(!shellConfig.isEmpty() ? shellConfig
+                    : directory.isEmpty() ? QDir::homePath() + "/.config/omarchy/shell.toml"
+                                          : directory + "/shell.toml") {
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
@@ -198,7 +205,8 @@ void Theme::reload() {
     while (!QFileInfo::exists(ancestor) && ancestor != "/")
         ancestor = QFileInfo(ancestor).absolutePath();
     QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
-                           m_directory + "/theme", m_directory + "/theme/colors.toml"};
+                           m_directory + "/theme", m_directory + "/theme/colors.toml",
+                           QFileInfo(m_shellConfig).absolutePath(), m_shellConfig};
     candidates.removeDuplicates();
     for (const auto &path : candidates)
         if (QFileInfo::exists(path))
@@ -206,9 +214,60 @@ void Theme::reload() {
 
     const Palette palette = readThemeColors(m_directory + "/theme/colors.toml");
     const bool light = palette.colors.isEmpty() ? false : palette.light;
-    if (palette.colors != m_colors || light != m_light) {
+    // The user's shell.toml wins over the theme's own, as in Omarchy's shell.
+    int textSize = 12;
+    for (const QString &path : {m_directory + "/theme/shell.toml", m_shellConfig}) {
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly)) {
+            const int size = readToml(QString::fromUtf8(file.readAll()))["font"].value("base-size").toInt();
+            if (size >= 8 && size <= 40)
+                textSize = size;
+        }
+    }
+    if (palette.colors != m_colors || light != m_light || textSize != m_textSize) {
         m_colors = palette.colors;
         m_light = light;
+        m_textSize = textSize;
         emit changed();
     }
 }
+
+double Theme::contrast(const QColor &a, const QColor &b) {
+    const double la = luminance(a), lb = luminance(b);
+    return (std::max(la, lb) + .05) / (std::min(la, lb) + .05);
+}
+
+QColor Theme::mix(const QColor &a, const QColor &b, double t) {
+    return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t, a.greenF() + (b.greenF() - a.greenF()) * t,
+                            a.blueF() + (b.blueF() - a.blueF()) * t);
+}
+
+QColor Theme::readable(const QColor &c, const QColor &toward, const QList<QColor> &grounds, double ratio) {
+    for (int step = 0; step <= 20; ++step) {
+        const QColor m = mix(c, toward, step * .05);
+        if (std::all_of(grounds.begin(), grounds.end(), [&](const QColor &g) { return contrast(m, g) >= ratio; }))
+            return m.name() == c.name() ? c : QColor(m.name());
+    }
+    return toward;
+}
+
+QColor Theme::pane() const {
+    return m_colors.contains("lighter_background") ? m_colors["lighter_background"] : mix(background(), foreground(), .04);
+}
+
+// Names and headings: the theme's bright foreground when it stands out more
+// than the foreground, else the foreground pushed a step further from the ground.
+QColor Theme::bright() const {
+    const QColor own = m_colors.value("bright_foreground");
+    if (own.isValid() && contrast(own, background()) > contrast(foreground(), background()))
+        return own;
+    return QColor(mix(foreground(), m_light ? QColor("black") : QColor("white"), .2).name());
+}
+
+QColor Theme::secondary() const {
+    const QColor start = m_colors.value("dark_foreground", color("muted"));
+    return readable(start, foreground(), {background(), pane()}, 4.5);
+}
+
+QColor Theme::accentText() const { return readable(accent(), foreground(), {background(), pane()}, 4.5); }
+QColor Theme::marker() const { return readable(color("yellow"), foreground(), {background(), pane()}, 3.0); }

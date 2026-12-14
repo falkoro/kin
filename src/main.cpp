@@ -15,7 +15,10 @@
 #include <QTimer>
 #include <QUrl>
 
+#include "agent.h"
 #include "backend.h"
+#include "dates.h"
+#include "privatestore.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -38,7 +41,8 @@ static int runWindow(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
-    Backend backend;
+    Backend backend(Dispatch::fromEnvironment(), AgentJobs::defaultDirectory(), PrivateStore::defaultDirectory(), today(),
+                    QCoreApplication::applicationFilePath());
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

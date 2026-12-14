@@ -60,6 +60,8 @@ if(BUILD_TESTING)
     # The tests load the real Main.qml, so they carry the resources too.
     add_executable(kin_tests tests/kin_tests.cpp src/resources.qrc)
     target_link_libraries(kin_tests PRIVATE kin_window Qt6::Test)
+    target_compile_definitions(kin_tests PRIVATE KIN_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures" KIN_BINARY="$<TARGET_FILE:kin>")
+    add_dependencies(kin_tests kin)
     add_test(NAME kin_tests COMMAND kin_tests)
     set_tests_properties(kin_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
   endif()

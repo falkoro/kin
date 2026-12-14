@@ -1,6 +1,19 @@
 <RCC>
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
+        <file alias="Words.js">Words.js</file>
+        <file alias="Icon.qml">Icon.qml</file>
+        <file alias="SourceTag.qml">SourceTag.qml</file>
+        <file alias="KeyHint.qml">KeyHint.qml</file>
+        <file alias="CommandLine.qml">CommandLine.qml</file>
+        <file alias="KeysOverlay.qml">KeysOverlay.qml</file>
+        <file alias="ChangeGroup.qml">ChangeGroup.qml</file>
+        <file alias="TodayPage.qml">TodayPage.qml</file>
+        <file alias="SectionHead.qml">SectionHead.qml</file>
+        <file alias="PersonRow.qml">PersonRow.qml</file>
+        <file alias="PeoplePage.qml">PeoplePage.qml</file>
+        <file alias="ChangesPage.qml">ChangesPage.qml</file>
+        <file alias="PersonPage.qml">PersonPage.qml</file>
         <file alias="kin.svg">../share/kin.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>

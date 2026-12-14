@@ -1,0 +1,96 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// Every shortcut, in three columns over a dark scrim.
+Popup {
+    id: overlay
+    objectName: "keys"
+    anchors.centerIn: Overlay.overlay
+    width: Math.min(1150, (Overlay.overlay ? Overlay.overlay.width : 1200) - 80)
+    modal: true
+    focus: true
+    padding: 24
+    background: Rectangle { color: theme.background; border.color: theme.rule; radius: theme.radius }
+    Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
+
+    // A modal popup takes the window's shortcuts, so ? closes it from here.
+    Shortcut { sequence: "?"; enabled: overlay.opened; onActivated: overlay.close() }
+
+    readonly property var columns: [
+        { title: qsTr("Everywhere"), keys: [
+            ["Space", qsTr("Tell Kin what happened")], ["Esc", qsTr("Leave the line, or go back")],
+            ["/", qsTr("Search people")], ["t  p  c", qsTr("Today, People, Changes")],
+            ["Ctrl+Z", qsTr("Undo your last action")], ["Ctrl+Shift+Z", qsTr("Redo")],
+            ["?", qsTr("Show or hide the shortcuts")], ["Q", qsTr("Quit")]] },
+        { title: qsTr("Owed, Going quiet, People"), keys: [
+            ["↑  ↓", qsTr("Move")], ["←  →", qsTr("Between Today's columns")], ["↵", qsTr("Open their page")],
+            ["d", qsTr("Done")], ["s", qsTr("Snooze to tomorrow; again for a week")],
+            ["n", qsTr("Not now; ask again next month")], ["r", qsTr("Drop the rhythm for this person")],
+            ["x", qsTr("Clear the deck of late items")], ["Tab", qsTr("Next kind of person")]] },
+        { title: qsTr("To review, Changes, a person"), keys: [
+            ["1  2  3", qsTr("Choose who a sentence meant")], ["Del", qsTr("Drop a waiting sentence")],
+            ["u", qsTr("Undo the selected change")], ["Shift+U", qsTr("Undo all from that sentence or email")],
+            ["o", qsTr("Open where it came from")], ["e", qsTr("Edit their file")],
+            ["Shift+E", qsTr("Edit the private facts")], ["m", qsTr("Merge with another person")],
+            ["Shift+Del", qsTr("Forget this person")], ["a", qsTr("Mark all as seen")]] }
+    ]
+
+    ColumnLayout {
+        width: parent.width
+        spacing: 20
+        LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 32
+            Repeater {
+                model: overlay.columns
+                delegate: ColumnLayout {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 9
+                    Label {
+                        text: modelData.title
+                        font.bold: true
+                        font.pixelSize: theme.textSize + 2
+                        color: theme.bright
+                        Layout.bottomMargin: 4
+                    }
+                    Repeater {
+                        model: modelData.keys
+                        delegate: RowLayout {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Label {
+                                Layout.preferredWidth: 104
+                                text: modelData[0]
+                                color: theme.accentText
+                                font.bold: true
+                                font.pixelSize: theme.textSize + 2
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData[1]
+                                color: theme.text
+                                font.pixelSize: theme.textSize + 2
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("Single keys rest while the line has the keyboard. Space gives it the keyboard, Esc takes it back.")
+            color: theme.secondary
+            font.pixelSize: theme.textSize + 1
+            wrapMode: Text.Wrap
+        }
+    }
+}

@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -14,6 +15,7 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "dispatch.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -161,18 +163,328 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
     return found;
 }
 
+bool copyTree(const QString &from, const QString &to) {
+    QDir().mkpath(to);
+    for (const QFileInfo &info : QDir(from).entryInfoList(QDir::Files | QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) {
+        const QString target = to + "/" + info.fileName();
+        if (info.isDir() ? !copyTree(info.filePath(), target) : !QFile::copy(info.filePath(), target))
+            return false;
+    }
+    return true;
+}
+
+// The board fixture in a temp folder, with its private file, and a window
+// backend on it in local mode.
+struct Board {
+    QTemporaryDir dir;
+    QString folder = dir.path() + "/Kin", state = dir.path() + "/state", privateDir = dir.path() + "/private";
+    std::unique_ptr<Backend> backend;
+    explicit Board(bool fixture = true) {
+        if (fixture) {
+            copyTree(KIN_FIXTURES "/board", folder);
+            copyTree(KIN_FIXTURES "/board-private", privateDir);
+        }
+        ClientSettings settings;
+        settings.agent = dir.path() + "/no-agent";
+        backend = std::make_unique<Backend>(Dispatch(settings, {}, folder, dir.path() + "/locks"), state, privateDir,
+                                            QDate(2026, 12, 14), KIN_BINARY);
+        // The opener and the job runner write down what they were given.
+        for (const QString &fake : {QString("opener"), QString("runner")}) {
+            write(dir.path() + "/" + fake, "#!/bin/sh\necho \"$@\" >> '" + dir.path().toUtf8() + "/" + fake.toUtf8() + ".log'\n");
+            QFile::setPermissions(dir.path() + "/" + fake, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        }
+        backend->setOpener(dir.path() + "/opener");
+        backend->setRunner(dir.path() + "/runner");
+    }
+    QString log(const QString &fake) const {
+        QFile f(dir.path() + "/" + fake + ".log");
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+    }
+    QString id(const QString &name) const {
+        for (const QVariant &p : backend->people())
+            if (p.toMap()["name"].toString() == name)
+                return p.toMap()["id"].toString();
+        return {};
+    }
+    QString file(const QString &name) const {
+        QFile f(folder + "/" + name);
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+    }
+};
+
+// A throwaway kin serve on loopback with the board's people, a fresh device
+// token, and a window backend that talks to it. It has config folders of its
+// own, so nothing reaches a real Kin.
+struct Served {
+    QTemporaryDir dir;
+    QProcess server;
+    QString url;
+    std::unique_ptr<Backend> backend;
+    bool start(const QString &edit = {}) {
+        const QString data = dir.path() + "/data";
+        if (!copyTree(KIN_FIXTURES "/board", data + "/Kin"))
+            return false;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        for (const char *name : {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"})
+            env.insert(name, dir.path() + "/xdg");
+        env.remove("KIN_DIR");
+        env.remove("KIN_SERVER");
+        QProcess add;
+        add.setProcessEnvironment(env);
+        add.start(KIN_BINARY, {"token", "add", "laptop", "--data", data});
+        if (!add.waitForFinished(10000) || add.exitCode() != 0)
+            return false;
+        const QString token = QString::fromUtf8(add.readAllStandardOutput()).trimmed();
+        server.setProcessEnvironment(env);
+        server.start(KIN_BINARY, {"serve", "--data", data, "--port", "0"});
+        static const QRegularExpression listening("Listening on (http://\\S+)");
+        QString banner;
+        while (url.isEmpty() && server.waitForReadyRead(10000)) {
+            banner += QString::fromUtf8(server.readAllStandardOutput());
+            url = listening.match(banner).captured(1);
+        }
+        if (url.isEmpty())
+            return false;
+        write(dir.path() + "/opener", "#!/bin/sh\necho \"$@\" >> '" + dir.path().toUtf8() + "/opener.log'\n");
+        QFile::setPermissions(dir.path() + "/opener", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        ClientSettings settings;
+        settings.server = url;
+        settings.edit = edit;
+        settings.agent = dir.path() + "/no-agent";
+        backend = std::make_unique<Backend>(Dispatch(settings, token, {}, dir.path() + "/locks"), dir.path() + "/state",
+                                            dir.path() + "/private", QDate(2026, 12, 14), KIN_BINARY);
+        return true;
+    }
+    QString log() const {
+        QFile f(dir.path() + "/opener.log");
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+    }
+    ~Served() {
+        server.terminate();
+        server.waitForFinished(5000);
+    }
+};
+
+// Main.qml on a backend, failing on any QML warning.
+struct Window {
+    QQmlApplicationEngine engine;
+    QStringList warnings;
+    QQuickWindow *window = nullptr;
+    Window(Translator &translator, Theme &theme, Backend &backend) {
+        QObject::connect(&engine, &QQmlEngine::warnings, [this](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        if (!engine.rootObjects().isEmpty())
+            window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    }
+    QQuickItem *find(const QString &name) const { return item(window->contentItem(), name); }
+};
+
+// The real window on the board fixture, active, with a temp language and theme.
+struct Open {
+    QTemporaryDir dir;
+    Translator translator{dir.path() + "/language"};
+    Theme theme{dir.path()};
+    Board board;
+    std::unique_ptr<Window> w;
+    explicit Open(bool fixture = true) : board(fixture) { QCoreApplication::installTranslator(&translator); }
+    ~Open() { QCoreApplication::removeTranslator(&translator); }
+    bool start() {
+        if (!QTest::qWaitFor([this] { return board.backend->loaded(); }, 10000))
+            return false;
+        w = std::make_unique<Window>(translator, theme, *board.backend);
+        if (!w->window || !QTest::qWaitForWindowExposed(w->window))
+            return false;
+        w->window->requestActivate();
+        return QTest::qWaitForWindowActive(w->window);
+    }
+    QObject *root() const { return w->window; }
+    int page() const { return w->window->property("page").toInt(); }
+    void key(Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) { QTest::keyClick(w->window, key, modifiers); }
+    void key(char key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) { QTest::keyClick(w->window, key, modifiers); }
+    void type(const QString &text) {
+        for (const QChar c : text)
+            QTest::keyClick(w->window, c.toLatin1());
+    }
+    // Opens someone from People, the way a person does: / and the name.
+    bool openPerson(const QString &name) {
+        key('/');
+        type(name);
+        if (!QTest::qWaitFor([this, name] {
+                const QVariantList found = board.backend->found();
+                return !found.isEmpty() && found[0].toMap()["name"].toString() == name;
+            }, 5000))
+            return false;
+        key(Qt::Key_Return);
+        return QTest::qWaitFor([this, name] { return board.backend->person().value("name").toString() == name; }, 5000);
+    }
+};
+
 } // namespace
 
 class KinTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() {
+        QQuickStyle::setStyle("Material");
+        qputenv("KIN_TODAY", "2026-12-14");
+        qputenv("TZ", "Europe/Amsterdam");
+    }
 
-    void primaryActionCounts() {
-        Backend backend;
-        backend.primaryAction();
-        QCOMPARE(backend.count(), 1);
+    void themeReadable() {
+        // Catppuccin Latte's accent and yellow are too light to read as text
+        // on its background; the theme darkens them until they do.
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "background = \"#eff1f5\"\nforeground = \"#4c4f69\"\n"
+                                                         "accent = \"#1e66f5\"\nyellow = \"#df8e1d\"\n"));
+        Theme latte(dir.path());
+        QVERIFY(latte.light());
+        for (const QColor &ground : {latte.background(), latte.pane()}) {
+            QVERIFY2(Theme::contrast(latte.accentText(), ground) >= 4.5, qPrintable(latte.accentText().name()));
+            QVERIFY2(Theme::contrast(latte.secondary(), ground) >= 4.5, qPrintable(latte.secondary().name()));
+            QVERIFY2(Theme::contrast(latte.marker(), ground) >= 3.0, qPrintable(latte.marker().name()));
+        }
+
+        QTemporaryDir night;
+        QVERIFY(QDir(night.path()).mkpath("theme"));
+        QVERIFY(write(night.path() + "/theme/colors.toml", "background = \"#1a1b26\"\nforeground = \"#a9b1d6\"\n"
+                                                           "accent = \"#7aa2f7\"\nlighter_background = \"#24283b\"\n"));
+        Theme tokyo(night.path());
+        QCOMPARE(tokyo.accentText(), QColor("#7aa2f7"));
+        QCOMPARE(tokyo.pane(), QColor("#24283b"));
+    }
+
+    void themeFollowsTheTextSize() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        Theme theme(dir.path());
+        QCOMPARE(theme.textSize(), 12);
+        QVERIFY(write(dir.path() + "/shell.toml", "[font]\nbase-size = 15\n"));
+        QTRY_COMPARE(theme.textSize(), 15);
+    }
+
+    void todayModelMatchesBoard() {
+        Board board;
+        QTRY_VERIFY(board.backend->loaded());
+        const QVariantList owed = board.backend->owed();
+        QCOMPARE(owed.size(), 9);
+        QStringList late;
+        for (const QVariant &o : owed)
+            late << o.toMap()["person"].toMap()["name"].toString() + " " + o.toMap()["late_days"].toString();
+        QCOMPARE(late.mid(0, 5), (QStringList{"Amara Okafor 5", "Wouter Bos 4", "Pieter de Vries 3", "Ingrid Larsen 2", "Yara Haddad 1"}));
+        QCOMPARE(board.backend->quiet().size(), 4);
+        const QVariantList review = board.backend->review();
+        QCOMPARE(review.size(), 3);
+        QCOMPARE(review[0].toMap()["kind"].toString(), QString("waiting"));
+        QCOMPARE(review[0].toMap()["candidates"].toList().size(), 3);
+        // The two changes from Daniel's mail are one group; Sanne's sentence the other, newest first.
+        QCOMPARE(review[1].toMap()["sentence"].toString(), QString("Had coffee with Sanne from Acme, she wants a quote for 40 seats before 10 Jan."));
+        QCOMPARE(review[1].toMap()["items"].toList().size(), 3);
+        const QVariantMap fact = review[1].toMap()["items"].toList()[2].toMap();
+        QCOMPARE(fact["key"].toString(), QString("Wants"));
+        QCOMPARE(fact["value"].toString(), QString("quote for 40 seats"));
+        QCOMPARE(fact["was"].toString(), QString("about 25 seats"));
+        QCOMPARE(review[2].toMap()["changes"].toStringList().size(), 2);
+        QCOMPARE(board.backend->peopleCount(), 17);
+        QCOMPARE(board.backend->where(), board.folder);
+    }
+
+    void doneTicksOnlyThatLine() {
+        Board board;
+        QTRY_VERIFY(board.backend->loaded());
+        const QString before = board.file("people/amara-okafor.md");
+        board.backend->done("p-amara", "k-suvq");
+        QTRY_COMPARE(board.backend->owed().size(), 8);
+        const QString after = board.file("people/amara-okafor.md");
+        QCOMPARE(after.count("[x]"), before.count("[x]") + 1);
+        QCOMPARE(after.size(), before.size());
+        // Your own action isn't news on Today.
+        QCOMPARE(board.backend->review().size(), 3);
+        QVERIFY(board.backend->canUndo());
+    }
+
+    void undoAndRedo() {
+        Board board;
+        QTRY_VERIFY(board.backend->loaded());
+        const QString before = board.file("people/amara-okafor.md");
+        board.backend->done("p-amara", "k-suvq");
+        QTRY_COMPARE(board.backend->owed().size(), 8);
+        board.backend->undoLast();
+        QTRY_COMPARE(board.backend->owed().size(), 9);
+        QCOMPARE(board.file("people/amara-okafor.md"), before);
+        QVERIFY(board.backend->canRedo());
+        board.backend->redo();
+        QTRY_COMPARE(board.backend->owed().size(), 8);
+        QVERIFY(board.backend->canUndo());
+        QVERIFY(!board.backend->canRedo());
+    }
+
+    void chooseSettlesPending() {
+        Board board;
+        QTRY_VERIFY(board.backend->loaded());
+        const QString pending = board.backend->review()[0].toMap()["pending"].toString();
+        board.backend->choose(pending, 0);
+        QTRY_VERIFY(board.backend->review()[0].toMap()["kind"].toString() != "waiting");
+        QVERIFY(board.file("people/jan-de-vries.md").contains("Called about the venue."));
+    }
+
+    void markAllSeenLeavesOnlyWaiting() {
+        Board board;
+        QTRY_VERIFY(board.backend->loaded());
+        board.backend->markAllSeen();
+        QTRY_COMPARE(board.backend->review().size(), 1);
+        QCOMPARE(board.backend->review()[0].toMap()["kind"].toString(), QString("waiting"));
+    }
+
+    void submitShortFormRecordsAtOnce() {
+        Board board;
+        QTRY_VERIFY(board.backend->loaded());
+        QVERIFY(board.backend->preview("Sanne: coffee").value("shortForm").toBool());
+        board.backend->submit("Sanne: coffee");
+        QTRY_VERIFY(board.file("people/sanne-bakker.md").contains("coffee [via:: typed"));
+        // The entry with no text is still read back as a coffee.
+        QTRY_COMPARE(board.backend->changes()[0].toMap()["items"].toList()[0].toMap()["type"].toString(), QString("coffee"));
+        QVERIFY(board.backend->canUndo());
+    }
+
+    void privateFactsOnlyInTheWindow() {
+        Board board;
+        QTRY_VERIFY(board.backend->loaded());
+        board.backend->openPerson("p-7f3k");
+        QTRY_COMPARE(board.backend->person().value("name").toString(), QString("Sanne Bakker"));
+        const QVariantList facts = board.backend->person().value("private").toList();
+        QCOMPARE(facts.size(), 1);
+        QCOMPARE(facts[0].toMap()["value"].toString(), QString("Kromme Kade 7, Utrecht"));
+        QVERIFY(facts[0].toMap()["locked"].toBool());
+        QProcess show;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("KIN_DIR", board.folder);
+        env.insert("XDG_DATA_HOME", board.dir.path());
+        show.setProcessEnvironment(env);
+        show.start(KIN_BINARY, {"show", "p-7f3k", "--json"});
+        QVERIFY(show.waitForFinished());
+        QVERIFY(!show.readAllStandardOutput().contains("Kromme Kade"));
+    }
+
+    void offlineShowsNothingStale() {
+        // A server that isn't there: nothing shown, and the host named.
+        QTemporaryDir dir;
+        ClientSettings settings;
+        settings.server = "http://127.0.0.1:9";
+        Backend backend(Dispatch(settings, "token", {}, dir.path()), dir.path() + "/state", dir.path() + "/private",
+                        QDate(2026, 12, 14), KIN_BINARY);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.loaded(), 15000);
+        QVERIFY(!backend.online());
+        QVERIFY(backend.owed().isEmpty());
+        QVERIFY(backend.people().isEmpty());
+        QCOMPARE(backend.where(), QString("127.0.0.1"));
     }
 
     void themeFallsBack() {
@@ -362,53 +674,298 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
-    void windowLoadsAndAnswersTheKeyboard() {
+    void windowLoadsWithoutWarnings() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        Backend backend;
+        Board board;
+        QTRY_VERIFY(board.backend->loaded());
+        Window w(translator, theme, *board.backend);
+        QVERIFY(w.window);
+        QVERIFY(QTest::qWaitForWindowExposed(w.window));
+        w.window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(w.window));
 
-        QQmlApplicationEngine engine;
-        QStringList warnings;
-        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
-            for (const auto &error : errors)
-                warnings << error.toString();
-        });
-        engine.rootContext()->setContextProperty("translator", &translator);
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("backend", &backend);
-        engine.load(QUrl("qrc:/Main.qml"));
-        QVERIFY(!engine.rootObjects().isEmpty());
-        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-        QVERIFY(window);
-        QVERIFY(QTest::qWaitForWindowExposed(window));
-        window->requestActivate();
-        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_VERIFY(w.find("owed0"));
+        // Every page, the shortcuts and back.
+        for (char key : {'p', 'c', 't'})
+            QTest::keyClick(w.window, key);
+        QTest::keyClick(w.window, Qt::Key_Return);
+        QTRY_COMPARE(board.backend->person().value("name").toString(), QString("Amara Okafor"));
+        QTest::keyClick(w.window, Qt::Key_Escape);
+        auto *keys = w.window->findChild<QObject *>("keys");
+        QTest::keyClick(w.window, '?');
+        QTRY_VERIFY(keys->property("opened").toBool());
+        QTest::keyClick(w.window, Qt::Key_Escape);
+        QTRY_VERIFY(!keys->property("visible").toBool());
 
-        auto *count = item(window->contentItem(), "count");
-        QVERIFY(count);
-        QTest::keyClick(window, Qt::Key_Space);
-        QCOMPARE(count->property("text").toString(), QString("1 press"));
-        QTest::keyClick(window, Qt::Key_Space);
-        QCOMPARE(count->property("text").toString(), QString("2 presses"));
-        QCOMPARE(backend.count(), 2);
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
 
-        // The caption reads on the accent: black on the fallback yellow.
-        auto *button = item(window->contentItem(), "countButton");
-        QVERIFY(button);
-        QCOMPARE(button->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
-                 theme.accentForeground());
+    void slashFocusesSearchAndKeysRest() {
+        Open o;
+        QVERIFY(o.start());
+        const int owed = o.board.backend->owed().size();
+        o.key('/');
+        QCOMPARE(o.page(), 1);
+        o.type("d");
+        QTRY_COMPARE(o.w->find("search")->property("text").toString(), QString("d"));
+        QTest::qWait(300);
+        QCOMPARE(o.board.backend->owed().size(), owed);
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
 
-        auto *help = window->findChild<QObject *>("help");
-        QTest::keyClick(window, '?');
-        QTRY_VERIFY(help->property("opened").toBool());
-        // A Material popup animates out: `opened` drops at once, `visible` after.
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!help->property("visible").toBool());
+    void searchFindsWhatYouTalkedAbout() {
+        Open o;
+        QVERIFY(o.start());
+        o.key('/');
+        o.type("pilot");
+        QTRY_VERIFY(!o.board.backend->found().isEmpty());
+        QTRY_VERIFY(o.w->find("person_" + o.board.id("Sanne Bakker")));
+    }
 
-        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    void tabCyclesKinds() {
+        Open o;
+        QVERIFY(o.start());
+        o.key('p');
+        auto *people = o.w->find("peopleList");
+        QVERIFY(people);
+        const int all = people->property("count").toInt();
+        QCOMPARE(all, 17);
+        o.key(Qt::Key_Tab);   // clients
+        QTRY_COMPARE(people->property("count").toInt(), 3);
+        for (int i = 0; i < 5; ++i)
+            o.key(Qt::Key_Tab);
+        QTRY_COMPARE(people->property("count").toInt(), all);
+    }
+
+    void addPersonFromSearch() {
+        Open o;
+        QVERIFY(o.start());
+        o.key('/');
+        o.type("Noor Example");
+        QTRY_VERIFY(o.w->find("addPerson"));
+        o.key(Qt::Key_Down);
+        o.key(Qt::Key_Return);
+        QTRY_COMPARE(o.board.backend->person().value("name").toString(), QString("Noor Example"));
+        QCOMPARE(o.page(), 3);
+        const QString file = o.board.file(o.board.backend->person().value("file").toString());
+        QVERIFY(file.contains("name: Noor Example"));
+        QVERIFY(!file.contains("kind:"));
+    }
+
+    void eOpensTheFile() {
+        Open o;
+        QVERIFY(o.start());
+        QVERIFY(o.openPerson("Sanne Bakker"));
+        o.key('e');
+        QTRY_COMPARE(o.board.log("opener").trimmed(), o.board.folder + "/people/sanne-bakker.md");
+        o.key('E', Qt::ShiftModifier);
+        QTRY_VERIFY(o.board.log("opener").contains(o.board.privateDir));
+    }
+
+    void editOnServerRunsTheCommandWithoutAShell() {
+        Served s;
+        QVERIFY(s.start(s.dir.path() + "/opener --line 1 {file}"));
+        s.backend->editFile("people/sanne-bakker.md");
+        QTRY_COMPARE(s.log().trimmed(), QString("--line 1 people/sanne-bakker.md"));
+        // A name from the server that a shell would act on never reaches the command.
+        for (const QString &name : {QString("people/x$(touch pwned).md"), QString("people/../../x.md"),
+                                    QString("-rf.md"), QString("people/a b.md")}) {
+            s.backend->editFile(name);
+            QVERIFY2(s.backend->notice().startsWith("Kin won't pass this file name"), qPrintable(name));
+        }
+        QTest::qWait(300);
+        QCOMPARE(s.log().count('\n'), 1);
+        QVERIFY(!QFile::exists("pwned") && !QFile::exists(s.dir.path() + "/pwned"));
+    }
+
+    void forgetOnServerNamesTheBackupDate() {
+        const QLocale before;
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedKingdom));
+        Served s;
+        QVERIFY(s.start());
+        QString jan;
+        QTRY_VERIFY(!(jan = [&] {
+            for (const QVariant &p : s.backend->people())
+                if (p.toMap()["name"].toString() == "Jan Smit")
+                    return p.toMap()["id"].toString();
+            return QString();
+        }()).isEmpty());
+        s.backend->forget(jan);
+        QTRY_VERIFY2(s.backend->notice().contains("stays in the nightly backups until Wed 13 Jan 2027"),
+                     qPrintable(s.backend->notice()));
+        QLocale::setDefault(before);
+    }
+
+    void mergeFromWindowMovesPrivate() {
+        Open o;
+        QVERIFY(o.start());
+        const QString sanne = o.board.id("Sanne Bakker"), jan = o.board.id("Jan de Vries");
+        QVERIFY(o.openPerson("Jan de Vries"));
+        o.key('m');
+        auto *merge = o.root()->findChild<QObject *>("merge");
+        QTRY_VERIFY(merge->property("opened").toBool());
+        o.type("Sanne");
+        o.key(Qt::Key_Return);
+        // Sanne goes into Jan; her private facts come along.
+        QTRY_VERIFY(o.board.file("people/sanne-bakker.md").isEmpty());
+        QTRY_COMPARE(o.board.backend->person().value("id").toString(), jan);
+        QTRY_COMPARE(o.board.backend->person().value("private").toList().size(), 1);
+        QVERIFY(!QFile::exists(o.board.privateDir + "/" + sanne + ".md"));
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    void forgetNeedsTheName() {
+        Open o;
+        QVERIFY(o.start());
+        QVERIFY(o.openPerson("Sanne Bakker"));
+        o.key(Qt::Key_Delete, Qt::ShiftModifier);
+        auto *forget = o.root()->findChild<QObject *>("forget");
+        QTRY_VERIFY(forget->property("opened").toBool());
+        o.type("Sanne");
+        o.key(Qt::Key_Return);
+        QTest::qWait(300);
+        QVERIFY(!o.board.file("people/sanne-bakker.md").isEmpty());
+        QVERIFY(forget->property("opened").toBool());
+        o.type(" Bakker");
+        o.key(Qt::Key_Return);
+        QTRY_VERIFY(o.board.file("people/sanne-bakker.md").isEmpty());
+        QTRY_COMPARE(o.page(), 1);
+        QVERIFY(o.board.backend->notice().startsWith("Forgot Sanne Bakker."));
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    void undoFromChanges() {
+        Open o;
+        QVERIFY(o.start());
+        o.key('c');
+        // The newest group is Sanne's: Logged, Follow-up, Fact.
+        o.key(Qt::Key_Down);
+        o.key(Qt::Key_Down);
+        QTRY_VERIFY(o.w->find("call")->property("text").toString().contains("Wants"));
+        o.key('u');
+        QTRY_VERIFY(o.board.file("people/sanne-bakker.md").contains("- Wants: about 25 seats"));
+        QVERIFY(!o.board.file("people/sanne-bakker.md").contains("quote for 40 seats ("));
+        QVERIFY(o.board.file("people/sanne-bakker.md").contains("Send quote for 40 seats"));
+    }
+
+    void shiftUUndoesTheGroup() {
+        Open o;
+        QVERIFY(o.start());
+        o.key('c');
+        o.key('U', Qt::ShiftModifier);
+        QTRY_VERIFY(!o.board.file("people/sanne-bakker.md").contains("Send quote for 40 seats"));
+        QVERIFY(!o.board.file("people/sanne-bakker.md").contains("Wants a quote for 40 seats"));
+    }
+
+    void conflictPopupShowsBoth() {
+        Open o;
+        QVERIFY(o.start());
+        // Edit the fact by hand after Kin wrote it, then undo it.
+        const QString path = o.board.folder + "/people/sanne-bakker.md";
+        QString text = o.board.file("people/sanne-bakker.md");
+        text.replace("quote for 40 seats (2026-12-14)", "quote for 45 seats (2026-12-14)");
+        QVERIFY(write(path, text.toUtf8()));
+        o.key('c');
+        o.key(Qt::Key_Down);
+        o.key(Qt::Key_Down);
+        o.key('u');
+        auto *conflict = o.root()->findChild<QObject *>("conflict");
+        QTRY_VERIFY(conflict->property("opened").toBool());
+        const QVariantList both = conflict->property("versions").toMap()["candidates"].toList();
+        QCOMPARE(both.size(), 1);
+        QVERIFY(both[0].toMap()["now"].toString().contains("45 seats"));
+        QVERIFY(both[0].toMap()["undo"].toString().contains("about 25 seats"));
+        o.key('2');
+        QTRY_VERIFY(o.board.file("people/sanne-bakker.md").contains("- Wants: about 25 seats"));
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    void refusedRowsShown() {
+        Board board;
+        QTRY_VERIFY(board.backend->loaded());
+        QStringList refused;
+        for (const QVariant &g : board.backend->changes())
+            for (const QVariant &i : g.toMap()["items"].toList())
+                if (i.toMap()["kind"] == "refused")
+                    refused << i.toMap()["name"].toString() + ": " + i.toMap()["text"].toString();
+        QCOMPARE(refused.size(), 1);
+        QVERIFY(refused[0].startsWith("Daniel Weiss: a fact's key"));
+    }
+
+    void spaceFocusesLineAndKeysRest() {
+        Open o;
+        QVERIFY(o.start());
+        const int owed = o.board.backend->owed().size();
+        o.key(Qt::Key_Space);
+        QTRY_VERIFY(o.w->find("line")->hasActiveFocus());
+        o.type("d");
+        QTest::qWait(300);
+        QCOMPARE(o.board.backend->owed().size(), owed);
+        QCOMPARE(o.page(), 0);
+    }
+
+    void enterShortFormRecords() {
+        Open o;
+        QVERIFY(o.start());
+        o.key(Qt::Key_Space);
+        o.type("Pieter: call");
+        QTRY_COMPARE(o.w->find("preview")->property("text").toString(), QString("Recorded at once"));
+        o.key(Qt::Key_Return);
+        QTRY_VERIFY(o.board.file("people/pieter-de-vries.md").contains("call [via:: typed"));
+        QCOMPARE(o.w->find("line")->property("text").toString(), QString());
+    }
+
+    void enterFreeTextQueues() {
+        Open o;
+        QVERIFY(o.start());
+        o.key(Qt::Key_Space);
+        o.type("Lunch with Pieter, he is moving to Delft in March");
+        o.key(Qt::Key_Return);
+        QTRY_VERIFY(o.board.log("runner").contains("jobs run"));
+        QTRY_VERIFY(!QDir(o.board.state + "/jobs").entryList({"*.json"}).isEmpty());
+        QTRY_VERIFY(o.board.backend->review()[1].toMap()["kind"].toString() == "job");
+    }
+
+    void questionMarkToggles() {
+        Open o;
+        QVERIFY(o.start());
+        auto *keys = o.root()->findChild<QObject *>("keys");
+        o.key('?');
+        QTRY_VERIFY(keys->property("opened").toBool());
+        o.key('?');
+        QTRY_VERIFY(!keys->property("opened").toBool());
+    }
+
+    void ctrlZUndoesLastWindowAction() {
+        Open o;
+        QVERIFY(o.start());
+        const QString before = o.board.file("people/amara-okafor.md");
+        o.key('d');
+        QTRY_VERIFY(o.board.file("people/amara-okafor.md") != before);
+        o.key('Z', Qt::ControlModifier);
+        QTRY_COMPARE(o.board.file("people/amara-okafor.md"), before);
+        o.key('Z', Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(o.board.file("people/amara-okafor.md") != before);
+    }
+
+    void firstRunEmptyStates() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Board board(false);
+        QTRY_VERIFY(board.backend->loaded());
+        QVERIFY(board.backend->firstRun());
+        Window w(translator, theme, *board.backend);
+        QVERIFY(QTest::qWaitForWindowExposed(w.window));
+        QTRY_VERIFY(w.find("firstRun") && w.find("firstRun")->isVisible());
+        QVERIFY(w.find("reviewEmpty")->isVisible());
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
 };
