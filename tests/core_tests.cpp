@@ -504,6 +504,7 @@ private slots:
         put(f, "people/jan-smit.md", person("id: p-j4n5\nname: Jan Smit"));
         put(f, "people/mehmet-yildiz.md", person("id: p-m3hm\nname: Mehmet Yıldız"));
         put(f, "people/tomas-ferreira.md", person("id: p-t0ma\nname: Tomás Ferreira"));
+        put(f, "people/lotte-jansen.md", person("id: p-l0tt\nname: Lotte Jansen\norg: o-fernhill-studio"));
         Vault v(f);
         v.refresh();
         auto found = [&](const QString &who, const QString &name, const QString &why = {}) {
@@ -527,7 +528,11 @@ private slots:
 
         const Resolution jan = v.resolve("Jan");
         QCOMPARE(jan.kind, Resolution::Unsure);
+        // A whole first name wins over the start of a surname: not Lotte Jansen.
         QCOMPARE(namesOf(jan.candidates), QStringList({"Jan Smit", "Jan de Vries"}));
+        QCOMPARE(jan.candidates[0].why, QString("first name"));
+        // A half-typed name still finds someone when no word matches whole.
+        found("Sann", "Sanne Bakker", "start of a name");
         const Resolution about = v.resolve("Jan", "p-j4n5");
         QCOMPARE(about.kind, Resolution::Found);
         QCOMPARE(about.record->name, QString("Jan Smit"));

@@ -406,7 +406,7 @@ private slots:
         const QVariantList review = board.backend->review();
         QCOMPARE(review.size(), 3);
         QCOMPARE(review[0].toMap()["kind"].toString(), QString("waiting"));
-        QCOMPARE(review[0].toMap()["candidates"].toList().size(), 3);
+        QCOMPARE(review[0].toMap()["candidates"].toList().size(), 2);
         // The two changes from Daniel's mail are one group; Sanne's sentence the other, newest first.
         QCOMPARE(review[1].toMap()["sentence"].toString(), QString("Had coffee with Sanne from Acme, she wants a quote for 40 seats before 10 Jan."));
         QCOMPARE(review[1].toMap()["items"].toList().size(), 3);

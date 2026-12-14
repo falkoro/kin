@@ -271,7 +271,7 @@ QVector<Problem> Vault::problems() const {
 }
 
 QVector<Candidate> Vault::matchNames(const QString &who, const QVector<const Record *> &pool, bool fuzzy) const {
-    QVector<Candidate> exact, prefix, near_;
+    QVector<Candidate> exact, whole, prefix, near_;
     const QString folded = fold(who);
     const QStringList words = foldWords(who);
     if (words.isEmpty())
@@ -287,13 +287,22 @@ QVector<Candidate> Vault::matchNames(const QString &who, const QVector<const Rec
         }
         if (done)
             continue;
+        // Every typed word is a whole word of the name ("Jan" in Jan Smit, not
+        // in Jansen); failing that, the start of one, for a name half typed.
         for (const QString &n : names(*r)) {
             const QStringList theirs = foldWords(n);
-            const bool all = std::all_of(words.begin(), words.end(), [&](const QString &w) {
-                return std::any_of(theirs.begin(), theirs.end(), [&](const QString &t) { return t.startsWith(w); });
-            });
-            if (all) {
-                prefix << Candidate{r, "first name"};
+            const auto each = [&](auto match) {
+                return std::all_of(words.begin(), words.end(), [&](const QString &w) {
+                    return std::any_of(theirs.begin(), theirs.end(), [&](const QString &t) { return match(t, w); });
+                });
+            };
+            if (each([](const QString &t, const QString &w) { return t == w; })) {
+                whole << Candidate{r, "first name"};
+                done = true;
+                break;
+            }
+            if (each([](const QString &t, const QString &w) { return t.startsWith(w); })) {
+                prefix << Candidate{r, "start of a name"};
                 done = true;
                 break;
             }
@@ -322,6 +331,8 @@ QVector<Candidate> Vault::matchNames(const QString &who, const QVector<const Rec
     }
     if (!exact.isEmpty())
         return exact;
+    if (!whole.isEmpty())
+        return whole;
     if (!prefix.isEmpty())
         return prefix;
     return near_;
@@ -424,7 +435,7 @@ QVector<Candidate> Vault::similar(const QString &name, const QStringList &emails
     for (const Candidate &c : matchNames(name, pool, true)) {
         // A first name alone ("Jan") is only similar to a new "Jan Smit" when the
         // full name matches too, so check the other direction for prefix matches.
-        if (c.why == "first name" && foldWords(c.record->name).size() > words.size())
+        if ((c.why == "first name" || c.why == "start of a name") && foldWords(c.record->name).size() > words.size())
             continue;
         out << c;
     }
