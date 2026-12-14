@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Kin
-Comment=One line on what it does
-Exec=kin %f
+Comment=Your personal CRM, kept as plain Markdown files
+Exec=kin
 Icon=kin
 Terminal=false
 Categories=Utility;

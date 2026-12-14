@@ -328,20 +328,58 @@ model has not been measured yet. `tools/measure_agent.py` measures both ways
 on a computer where Claude Code is logged in, with the board fixture and a
 throwaway server, and writes the medians to `results.json`.
 
+## The window
+
+`kin` with no arguments opens the window: Today (Owed, Going quiet, To
+review), People, Changes, and a person's page. It is Qt Quick over the same
+commands as everything else: `Backend` calls `Dispatch`, so the window works
+the same on a local folder and through a server, and never writes a file
+itself.
+
+- **Keyboard first.** Every action has a key, and `?` lists them all. Single
+  keys rest while the line at the top has the keyboard.
+- **No pushing, little polling.** While the window is active it asks for the
+  newest change every 3 seconds, and reloads only when it changed. It stops
+  when the window is inactive.
+- **Private facts** are read from this computer's private folder, and only
+  here.
+- **Out of reach.** When the server doesn't answer, the window shows only
+  that, with the address it tried, and tries again every 3 seconds. It never
+  shows stale people as if they were current.
+- It follows Omarchy's theme (light or dark, the accent, window rounding,
+  text size) and language, live.
+
+## Translations
+
+Every visible string is `qsTr` in QML or `tr` in C++. `src/i18n/en.json`
+lists them all, and one catalog per language maps English to its
+translation, with plural forms where a count is shown. The window follows
+the language picked under Omarchy's Setup > Region > Language, falling back
+to English per string.
+
+Danish and Arabic were written alongside the window and checked in its looks
+(Arabic reads right to left). The other languages are machine translations,
+made with `scripts/i18n-sync.py` (`pending`, then `translate` per language),
+which checks every placeholder and plural form before it writes a catalog.
+A correction from someone who speaks the language is welcome. The catalog
+tests in `kin_tests` fail when a string has no English entry, a catalog
+holds a string Kin no longer has, or a translation drops a placeholder.
+
 ## Tests
 
 `bin/test` builds and runs every suite offscreen:
 
 - `core_tests`: front matter, person files, dates, the index, the writer and
   `record`, undo, merge, forget, lint, the private store, settings, the short
-  form, agent jobs and backups.
+  form, agent jobs, backups and reading vCards.
 - `test_cli.py`: the binary as an agent drives it, including `kin tell` with a
   fake agent (`tests/fake_agent.py`), `kin skill install` in a temporary
   home, and `tools/measure_agent.py` with the fake agent.
 - `test_mcp.py`: MCP over stdio.
 - `test_server.py`: `kin serve` over HTTP, tokens, MCP over HTTP, the HTTP
   parser's refusals, forget and backups.
-- `kin_tests`: the window.
+- `kin_tests`: the window, driven by keys on the board fixture, locally and
+  through a throwaway server, failing on any QML warning; and the catalogs.
 
 `tests/container_test.sh` builds the image and checks it end to end, and CI
 runs it as its own job. `tests/fixtures/board` is a folder of made-up people,
