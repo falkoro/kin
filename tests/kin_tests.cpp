@@ -963,6 +963,29 @@ private slots:
         QCOMPARE(o.w->find("line")->property("text").toString(), QString());
     }
 
+    void noAgentSaysOnlyTheShortFormWorks() {
+        Open o;
+        QVERIFY(o.start());
+        o.key(Qt::Key_Space);
+        o.type("Had coffee with Sanne");
+        QTRY_COMPARE(o.w->find("preview")->property("text").toString(), QString("No agent: only the short form works"));
+    }
+
+    void qQuits() {
+        Open o;
+        QVERIFY(o.start());
+        // The engine would quit the test itself; count the request instead.
+        QObject::disconnect(&o.w->engine, &QQmlEngine::quit, QCoreApplication::instance(), nullptr);
+        QSignalSpy quit(&o.w->engine, &QQmlEngine::quit);
+        o.key(Qt::Key_Space);
+        o.key('q');
+        QTest::qWait(200);
+        QCOMPARE(quit.count(), 0);   // in the line, q is a letter
+        o.key(Qt::Key_Escape);
+        o.key('q');
+        QTRY_COMPARE(quit.count(), 1);
+    }
+
     void enterFreeTextQueues() {
         Open o;
         QVERIFY(o.start());
