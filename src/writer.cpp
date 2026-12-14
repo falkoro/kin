@@ -418,6 +418,24 @@ std::optional<Task> taskAt(const PersonText &p, int line) {
     return std::nullopt;
 }
 
+// A follow-up by its ^id, or, for one written by hand without an id, by its
+// text: the whole text, or the start of exactly one open follow-up's text.
+int followupLine(const PersonText &p, const QString &ref) {
+    if (const int n = p.lineOf(ref); n >= 0)
+        return n;
+    const QString want = ref.trimmed();
+    if (want.isEmpty())
+        return -1;
+    QVector<int> starts;
+    for (const Task &t : p.next()) {
+        if (t.text.compare(want, Qt::CaseInsensitive) == 0)
+            return t.line;
+        if (t.state == ' ' && t.text.startsWith(want, Qt::CaseInsensitive))
+            starts << t.line;
+    }
+    return starts.size() == 1 ? starts[0] : -1;
+}
+
 } // namespace
 
 Result Writer::addFollowup(const QString &who, QDate due, const QString &text, const Source &source, bool allowPast,
@@ -454,7 +472,7 @@ Result Writer::completeFollowup(const QString &who, const QString &line, const A
         PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
         if (!p)
             return false;
-        const int n = p->lineOf(line);
+        const int n = followupLine(*p, line);
         const std::optional<Task> task = n < 0 ? std::nullopt : taskAt(*p, n);
         if (n < 0) {
             *reason = "that line is gone";
@@ -515,7 +533,7 @@ Result Writer::snooze(const QString &who, const QString &line, const Actor &acto
         PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
         if (!p)
             return false;
-        const int n = p->lineOf(line);
+        const int n = followupLine(*p, line);
         const std::optional<Task> task = n < 0 ? std::nullopt : taskAt(*p, n);
         if (!task) {
             *reason = n < 0 ? "that line is gone" : "that line isn't a follow-up";

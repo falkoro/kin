@@ -1,14 +1,306 @@
 #include "cli.h"
 
 #include <QCoreApplication>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <cstdio>
+
+#include "dispatch.h"
+#include "privatestore.h"
 
 namespace {
 
 const char *usage =
-    "Usage:\n"
+    "Usage: kin [command] [arguments] [--json]\n"
+    "\n"
     "  kin                                 open the window\n"
-    "  kin --help | --version\n";
+    "\n"
+    "Read:\n"
+    "  kin today                           everything the Today screen shows\n"
+    "  kin due                             follow-ups due today or late\n"
+    "  kin quiet [--limit N]               people past their rhythm, at most 5\n"
+    "  kin who <text>                      who a name, email or id means\n"
+    "  kin show <person>                   one person\n"
+    "  kin search <text>                   lines that mention it\n"
+    "  kin people [--kind K]               everyone, with the kinds and their counts\n"
+    "  kin changes [--since DATE|ID] [--sentence ID] [--limit N]\n"
+    "\n"
+    "Write:\n"
+    "  kin record <json|->                 an entry, follow-ups and facts in one call\n"
+    "  kin log <person> <what> [--type T] [--when W] [--follow-up WHEN WHAT] [--source TEXT]\n"
+    "  kin follow-up <person> <when> <what> [--allow-past]\n"
+    "  kin fact <person> <key> <value>\n"
+    "  kin done <person> <line>            a follow-up by its id or its text\n"
+    "  kin snooze <person> <line>\n"
+    "  kin not-now <person>                pause their rhythm for a month\n"
+    "  kin drop-rhythm <person>\n"
+    "  kin clear-deck [--drop]             move late follow-ups to next Monday, or drop them\n"
+    "  kin new <name> [--kind K] [--org O] [--email E] [--yes]\n"
+    "  kin choose <pending> <person|new|drop>\n"
+    "  kin seen                            mark To review as read\n"
+    "  kin undo [change] [--edit N] [--restore-anyway]\n"
+    "  kin merge <keep> <gone>\n"
+    "  kin forget <person> --yes\n"
+    "  kin lint [--fix]\n"
+    "\n"
+    "This computer:\n"
+    "  kin private <person>                the path of their private facts file\n"
+    "  kin --help | --version\n"
+    "\n"
+    "With --json every command prints JSON. Exit 0 on success; 1 with the reason\n"
+    "on stderr, or with the JSON on stdout when a write was refused.\n";
+
+// Positional arguments by name; "?" marks an optional one, "..." takes the rest.
+const QHash<QString, QStringList> &positionals() {
+    static const QHash<QString, QStringList> p = {
+        {"due", {}}, {"quiet", {}}, {"who", {"text..."}}, {"show", {"person..."}}, {"search", {"text..."}},
+        {"people", {}}, {"today", {}}, {"record", {"payload"}}, {"log", {"person", "what..."}},
+        {"follow-up", {"person", "when", "what..."}}, {"fact", {"person", "key", "value..."}},
+        {"done", {"person", "line..."}}, {"snooze", {"person", "line..."}}, {"not-now", {"person..."}},
+        {"drop-rhythm", {"person..."}}, {"clear-deck", {}}, {"new", {"name..."}}, {"choose", {"pending", "choice"}},
+        {"seen", {}}, {"undo", {"change?"}}, {"changes", {}}, {"merge", {"keep", "gone"}}, {"forget", {"person..."}},
+        {"lint", {}},
+    };
+    return p;
+}
+
+const QSet<QString> booleanFlags{"json", "drop", "yes", "fix", "restore-anyway", "allow-past"};
+const QSet<QString> numberFlags{"limit", "edit"};
+
+void out(const QString &text) { fputs(text.toUtf8().constData(), stdout); }
+int fail(const QString &message) {
+    fputs(("kin: " + message + "\n").toUtf8().constData(), stderr);
+    return 1;
+}
+
+QString readStdin() {
+    QFile in;
+    return in.open(stdin, QIODevice::ReadOnly) ? QString::fromUtf8(in.readAll()) : QString();
+}
+
+// argv → the command's JSON arguments, or an error.
+std::optional<QJsonObject> parseArgs(const QString &command, const QStringList &args, bool *json, QString *error) {
+    QJsonObject o;
+    QStringList rest;
+    for (int i = 0; i < args.size(); ++i) {
+        const QString &a = args[i];
+        if (!a.startsWith("--") || a == "--") {
+            rest << a;
+            continue;
+        }
+        QString flag = a.mid(2), value;
+        const bool inlineValue = flag.contains('=');
+        if (inlineValue) {
+            value = flag.section('=', 1);
+            flag = flag.section('=', 0, 0);
+        }
+        const QString key = QString(flag).replace('-', '_');
+        if (flag == "json") {
+            *json = true;
+        } else if (flag == "follow-up" && command == "log") {
+            if (i + 2 >= args.size()) {
+                *error = "--follow-up takes a date and what to do: --follow-up fri \"Send the deck\"";
+                return std::nullopt;
+            }
+            o["follow_up"] = QJsonObject{{"when", args[i + 1]}, {"what", args[i + 2]}};
+            i += 2;
+        } else if (booleanFlags.contains(flag)) {
+            o[key] = inlineValue ? value != "false" : true;
+        } else {
+            if (!inlineValue) {
+                if (i + 1 >= args.size()) {
+                    *error = "--" + flag + " needs a value";
+                    return std::nullopt;
+                }
+                value = args[++i];
+            }
+            if (numberFlags.contains(flag)) {
+                bool ok = false;
+                o[key] = value.toInt(&ok);
+                if (!ok) {
+                    *error = "--" + flag + " takes a number";
+                    return std::nullopt;
+                }
+            } else {
+                o[key] = value;
+            }
+        }
+    }
+    const QStringList names = positionals().value(command);
+    for (int i = 0; i < names.size(); ++i) {
+        QString name = names[i];
+        const bool optional = name.endsWith('?'), restOf = name.endsWith("...");
+        name.remove('?').remove("...");
+        if (i >= rest.size()) {
+            if (optional)
+                break;
+            *error = "kin " + command + " needs <" + name + ">; see kin --help";
+            return std::nullopt;
+        }
+        o[name] = restOf ? QStringList(rest.mid(i)).join(' ') : rest[i];
+    }
+    if (rest.size() > names.size() && (names.isEmpty() || !names.last().endsWith("..."))) {
+        *error = "kin " + command + " doesn't take \"" + rest[names.size()] + "\"; see kin --help";
+        return std::nullopt;
+    }
+    if (command == "record") {
+        const QString text = o["payload"].toString() == "-" ? readStdin() : o["payload"].toString();
+        QJsonParseError parseError;
+        const QJsonDocument doc = QJsonDocument::fromJson(text.toUtf8(), &parseError);
+        if (!doc.isObject()) {
+            *error = "the record isn't a JSON object: " + (parseError.error ? parseError.errorString() : QString("not an object"));
+            return std::nullopt;
+        }
+        o = doc.object();
+    }
+    return o;
+}
+
+QString personLine(const QJsonObject &p) {
+    QString s = p["name"].toString();
+    const QString org = p["org"].toObject()["name"].toString();
+    if (!org.isEmpty())
+        s += ", " + org;
+    return s;
+}
+
+QString dueLine(const QJsonObject &d) {
+    const int late = d["late_days"].toInt();
+    return d["due_words"].toString() + "  " + d["person"].toObject()["name"].toString() + ": " + d["text"].toString()
+           + (late > 0 ? QString(" (%1 day%2 late)").arg(late).arg(late == 1 ? "" : "s") : QString()) + "\n";
+}
+
+QString quietLine(const QJsonObject &q) {
+    const QJsonObject last = q["last"].toObject();
+    return q["person"].toObject()["name"].toString() + ": last " + last["type"].toString() + " " + last["date"].toString()
+           + QString(", %1 days ago (%2)").arg(q["days_since"].toInt()).arg(q["rhythm_words"].toString()) + "\n";
+}
+
+QString changeLine(const QJsonObject &c) {
+    return c["at"].toString().left(16).replace('T', ' ') + "  " + c["actor"].toString() + "  " + c["status"].toString() + "  "
+           + c["echo"].toString(c["op"].toString()) + (c["undone"].toBool() ? " (undone)" : "") + "  " + c["id"].toString() + "\n";
+}
+
+// What a person reads without --json.
+QString text(const QString &command, const QJsonObject &j) {
+    QString s;
+    if (command == "due" || command == "today") {
+        const QJsonArray due = j[command == "due" ? "due" : "owed"].toArray();
+        for (const QJsonValue &v : due)
+            s += dueLine(v.toObject());
+        if (due.isEmpty())
+            s += "Nothing is due.\n";
+        if (command == "due")
+            return s;
+        for (const QJsonValue &v : j["quiet"].toArray())
+            s += "Going quiet: " + quietLine(v.toObject());
+        for (const QJsonValue &v : j["waiting"].toArray())
+            s += "Waiting: " + v.toObject()["echo"].toString() + "  " + v.toObject()["id"].toString() + "\n";
+        const int review = j["counts"].toObject()["review"].toInt();
+        if (review)
+            s += QString("%1 change%2 to review (kin changes)\n").arg(review).arg(review == 1 ? "" : "s");
+        return s;
+    }
+    if (command == "quiet") {
+        for (const QJsonValue &v : j["quiet"].toArray())
+            s += quietLine(v.toObject());
+        return s.isEmpty() ? "No one is going quiet.\n" : s;
+    }
+    if (command == "who") {
+        if (j["found"].toString() == "one")
+            return personLine(j["person"].toObject()) + " (" + j["person"].toObject()["id"].toString() + ")\n";
+        for (const QJsonValue &v : j["candidates"].toArray())
+            s += "  " + personLine(v.toObject()) + " (" + v.toObject()["id"].toString() + ", " + v.toObject()["why"].toString() + ")\n";
+        return s.isEmpty() ? "No one in Kin matches that.\n" : "Could be:\n" + s;
+    }
+    if (command == "show") {
+        s += personLine(j) + (j["kind"].toString().isEmpty() ? QString() : " (" + j["kind"].toString() + ")") + "\n";
+        for (const QJsonValue &v : j["emails"].toArray())
+            s += "  " + v.toString() + "\n";
+        if (!j["rhythm_words"].toString().isEmpty())
+            s += "  " + j["rhythm_words"].toString() + "\n";
+        const QJsonObject q = j["quoted"].toObject();
+        s += "\nNext\n";
+        for (const QJsonValue &v : q["next"].toArray()) {
+            const QJsonObject t = v.toObject();
+            s += QString("  [%1] %2 %3\n").arg(t["state"].toString() == "done" ? "x" : t["state"].toString() == "dropped" ? "-" : " ",
+                                               t["due_words"].toString(), t["text"].toString());
+        }
+        s += "\nFacts\n";
+        for (const QJsonValue &v : q["facts"].toArray())
+            s += "  " + v.toObject()["key"].toString() + ": " + v.toObject()["value"].toString() + "\n";
+        s += "\nTimeline\n";
+        for (const QJsonValue &v : q["timeline"].toArray())
+            s += "  " + v.toObject()["date"].toString() + " " + v.toObject()["type"].toString() + ": " + v.toObject()["text"].toString() + "\n";
+        if (!q["notes"].toString().trimmed().isEmpty())
+            s += "\nNotes\n" + q["notes"].toString().trimmed() + "\n";
+        return s;
+    }
+    if (command == "search") {
+        for (const QJsonValue &v : j["hits"].toArray())
+            s += v.toObject()["person"].toObject()["name"].toString() + ": " + v.toObject()["line"].toString() + "\n";
+        return s.isEmpty() ? "Nothing found.\n" : s;
+    }
+    if (command == "people") {
+        for (const QJsonValue &v : j["people"].toArray()) {
+            const QJsonObject p = v.toObject();
+            s += personLine(p) + (p["kind"].toString().isEmpty() ? QString() : " (" + p["kind"].toString() + ")");
+            if (p.contains("next"))
+                s += "; next " + p["next"].toObject()["due"].toString() + ": " + p["next"].toObject()["text"].toString();
+            s += "\n";
+        }
+        return s.isEmpty() ? "No one in Kin yet.\n" : s;
+    }
+    if (command == "changes") {
+        for (const QJsonValue &v : j["changes"].toArray())
+            s += changeLine(v.toObject());
+        return s.isEmpty() ? "No changes.\n" : s;
+    }
+    if (command == "lint") {
+        for (const QJsonValue &v : j["fixed"].toArray())
+            s += "Fixed " + v.toString() + "\n";
+        for (const QJsonValue &v : j["problems"].toArray()) {
+            const QJsonObject p = v.toObject();
+            s += p["file"].toString() + (p["line"].toInt() ? ":" + QString::number(p["line"].toInt()) : QString()) + ": " + p["message"].toString() + "\n";
+        }
+        return s.isEmpty() ? "No problems.\n" : s;
+    }
+    // A write's result.
+    const QString status = j["status"].toString();
+    if (status == "applied" || status == "already_recorded")
+        return j["echo"].toString() + "\n";
+    if (status == "pending") {
+        s = j["echo"].toString() + "\n";
+        for (const QJsonValue &v : j["candidates"].toArray())
+            s += "  " + personLine(v.toObject()) + " (" + v.toObject()["id"].toString() + ")\n";
+        return s + "Choose with: kin choose " + j["pending"].toString() + " <id|new|drop>\n";
+    }
+    if (status == "conflict") {
+        s = "Not undone: the line changed since. " + j["reason"].toString() + "\n";
+        for (const QJsonValue &v : j["candidates"].toArray())
+            s += "  now:  " + v.toObject()["now"].toString() + "\n  undo: " + v.toObject()["undo"].toString() + "\n";
+        return s + "Undo anyway with --restore-anyway.\n";
+    }
+    if (!status.isEmpty())
+        return status.left(1).toUpper() + status.mid(1) + ": " + j["reason"].toString() + "\n";
+    return QString::fromUtf8(QJsonDocument(j).toJson(QJsonDocument::Indented));
+}
+
+// Private facts stay on this computer: only the path is ever printed.
+int privateCommand(Dispatch &dispatch, const QStringList &args) {
+    if (args.isEmpty())
+        return fail("kin private needs <person>; see kin --help");
+    const CommandResult r = dispatch.call("show", {{"person", args.join(' ')}});
+    if (r.code)
+        return fail(r.error);
+    PrivateStore store(PrivateStore::defaultDirectory());
+    const QString path = store.ensure(r.json["id"].toString(), r.json["name"].toString());
+    if (path.isEmpty())
+        return fail("can't make the private file in " + PrivateStore::defaultDirectory());
+    out(path + "\n");
+    return 0;
+}
 
 } // namespace
 
@@ -19,15 +311,47 @@ bool wantsWindow(const QStringList &args) {
         || qEnvironmentVariableIsSet("QT_QPA_PLATFORM");
 }
 
+bool isCommand(const QStringList &args) {
+    return !args.isEmpty() && (positionals().contains(args.first()) || args.first() == "private");
+}
+
 int runCli(const QStringList &args) {
-    if (args.value(0) == "--version") {
-        printf("kin %s\n", KIN_VERSION);
+    const QString command = args.value(0);
+    if (command == "--version") {
+        out(QString("kin %1\n").arg(KIN_VERSION));
         return 0;
     }
-    if (args.value(0) == "--help" || args.value(0) == "help") {
-        fputs(usage, stdout);
+    if (command == "--help" || command == "help") {
+        out(usage);
         return 0;
     }
-    fputs(usage, stderr);
-    return 1;
+    if (!isCommand(args)) {
+        if (!command.isEmpty() && command != "open")
+            fail("there is no command \"" + command + "\"");
+        fputs(usage, stderr);
+        return 1;
+    }
+    Dispatch dispatch = Dispatch::fromEnvironment();
+    if (command == "private")
+        return privateCommand(dispatch, args.mid(1));
+
+    bool json = false;
+    QString error;
+    const std::optional<QJsonObject> parsed = parseArgs(command, args.mid(1), &json, &error);
+    if (!parsed)
+        return fail(error);
+    const CommandResult r = dispatch.call(command, *parsed);
+    if (!r.error.isEmpty())
+        return fail(r.error);
+
+    // The private file follows a merge or a forget made from this computer.
+    if (r.code == 0 && r.json["status"].toString() == "applied") {
+        PrivateStore store(PrivateStore::defaultDirectory());
+        if (command == "merge")
+            store.move(r.json["gone"].toString(), r.json["keep"].toString());
+        else if (command == "forget")
+            store.remove(r.json["forgot"].toString());
+    }
+    out(json ? QString::fromUtf8(QJsonDocument(r.json).toJson(QJsonDocument::Indented)) : text(command, r.json));
+    return r.code;
 }

@@ -1,0 +1,230 @@
+"""The command line, driven the way an agent drives it: no display, --json,
+exit codes, stderr. Every person here is made up; addresses use .example."""
+
+import concurrent.futures
+import json
+import os
+import pathlib
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+KIN = os.path.abspath(sys.argv.pop(1)) if len(sys.argv) > 1 else "build/kin"
+
+SANNE = """---
+id: p-7f3k
+name: Sanne Bakker
+kind: client
+org: o-acme
+emails:
+  - sanne@acme.example
+rhythm: 3w
+---
+
+## Next
+- [ ] 2026-12-10 Send the quote [via:: email <CA+x12@acme.example>] ^k-81
+
+## Facts
+- Wants: about 25 seats [via:: email <CA+x12@acme.example>] ^k-42
+
+## Timeline
+- 2026-11-02 mail in: Asked about pricing. [via:: email <CA+x12@acme.example>] ^k-41
+
+## Notes
+Prefers mornings.
+"""
+
+SPEC = {
+    "who": "Sanne",
+    "entry": {"type": "coffee", "text": "Wants a quote for 40 seats before 10 Jan."},
+    "followups": [{"due": "2027-01-10", "text": "Send quote for 40 seats"}],
+    "facts": [{"key": "Wants", "value": "quote for 40 seats"}],
+    "source": {"kind": "said", "quote": "Coffee with Sanne, she wants a quote for 40 seats", "at": "2026-12-14T09:12:00"},
+}
+
+
+def person(front, body="## Next\n\n## Facts\n\n## Timeline\n\n## Notes\n"):
+    return f"---\n{front}\n---\n\n{body}"
+
+
+class Kin(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self.tmp.name)
+        self.folder = root / "Kin"
+        self.home = root / "home"
+        for d in ("people", "orgs"):
+            (self.folder / d).mkdir(parents=True)
+        self.home.mkdir()
+        (self.folder / "people/sanne-bakker.md").write_text(SANNE)
+        (self.folder / "orgs/acme.md").write_text(person("id: o-acme\nname: Acme"))
+        (self.folder / "people/jan-smit.md").write_text(person("id: p-j4n5\nname: Jan Smit"))
+        (self.folder / "people/jan-de-vries.md").write_text(person("id: p-jdv1\nname: Jan de Vries"))
+        self.env = {
+            "PATH": os.environ.get("PATH", "/usr/bin"),
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_DATA_HOME": str(self.home / ".local/share"),
+            "XDG_CACHE_HOME": str(self.home / ".cache"),
+            "XDG_STATE_HOME": str(self.home / ".local/state"),
+            "KIN_DIR": str(self.folder),
+            "KIN_TODAY": "2026-12-14",
+            "KIN_HOST": "test",
+            "LANG": "C.UTF-8",
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def kin(self, *args, stdin=None):
+        return subprocess.run([KIN, *args], input=stdin, capture_output=True, text=True, env=self.env, timeout=30)
+
+    def ok(self, *args, stdin=None):
+        r = self.kin(*args, "--json", stdin=stdin)
+        self.assertEqual(r.returncode, 0, f"kin {' '.join(args)}: {r.stderr}{r.stdout}")
+        return json.loads(r.stdout)
+
+    def journal(self):
+        path = self.folder / ".kin/changes-test.jsonl"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_every_command_has_json(self):
+        self.ok("due")
+        self.ok("quiet", "--limit", "3")
+        self.assertEqual(self.ok("who", "sanne@acme.example")["person"]["id"], "p-7f3k")
+        self.assertIn("data_note", self.ok("show", "Sanne"))
+        self.ok("search", "seats")
+        self.assertEqual(len(self.ok("people")["people"]), 3)
+        self.ok("today")
+        self.assertEqual(self.ok("record", json.dumps(SPEC))["status"], "applied")
+        self.ok("log", "Jan Smit", "Lunch at the fair", "--type", "meeting")
+        self.ok("follow-up", "Jan Smit", "next week", "Return the ladder")
+        self.ok("fact", "Jan Smit", "Drives", "a red van")
+        self.ok("done", "Sanne", "k-81")
+        self.ok("snooze", "Jan Smit", "Return the ladder")
+        self.ok("not-now", "Sanne")
+        self.ok("drop-rhythm", "Sanne")
+        self.ok("clear-deck")
+        self.ok("new", "Ingrid Holm", "--kind", "friend", "--yes")
+        pending = self.ok("record", json.dumps({"who": "Jan", "entry": {"type": "call", "text": "Quick call"},
+                                                "source": {"kind": "said", "quote": "called Jan"}}))
+        self.assertEqual(pending["status"], "pending")
+        self.ok("choose", pending["pending"], "p-j4n5")
+        self.ok("seen")
+        self.ok("undo")
+        self.assertTrue(self.ok("changes", "--limit", "5")["changes"])
+        (self.folder / "people/j-smit.md").write_text(person("id: p-js22\nname: J. Smit"))
+        self.ok("merge", "p-j4n5", "p-js22")
+        self.ok("forget", "Ingrid Holm", "--yes")
+        self.ok("lint", "--fix")
+
+    def test_errors_exit_1_on_stderr(self):
+        for args in (["show", "nobody at all"], ["record", "{not json"], ["merge", "p-7f3k"], ["frobnicate"]):
+            r = self.kin(*args, "--json")
+            self.assertEqual(r.returncode, 1, args)
+            self.assertEqual(r.stdout, "", args)
+            lines = r.stderr.splitlines()
+            self.assertTrue(lines and lines[0].startswith("kin: "), (args, r.stderr))
+            if args != ["frobnicate"]:
+                self.assertEqual(len(lines), 1, (args, r.stderr))
+        r = self.kin("follow-up", "Sanne", "2026-12-01", "Too late", "--json")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(json.loads(r.stdout)["status"], "refused")
+        self.assertIn("in the past", json.loads(r.stdout)["reason"])
+
+    def test_record_spec_payload(self):
+        result = self.ok("record", "-", stdin=json.dumps(SPEC))
+        self.assertEqual(result["status"], "applied")
+        self.assertIn("Sun 10 Jan 2027", result["echo"])
+        text = (self.folder / "people/sanne-bakker.md").read_text()
+        self.assertIn("- [ ] 2027-01-10 Send quote for 40 seats [via:: said 2026-12-14 09:12] ^k-", text)
+        self.assertIn("- 2026-12-14 coffee: Wants a quote for 40 seats before 10 Jan. [via:: said 2026-12-14 09:12] ^k-", text)
+
+    def test_log_shortcut(self):
+        result = self.ok("log", "Jan de Vries", "called about the deck", "--type", "call", "--follow-up", "fri", "Send the deck")
+        self.assertIn("Fri 18 Dec 2026", result["echo"])
+        text = (self.folder / "people/jan-de-vries.md").read_text()
+        self.assertIn("- [ ] 2026-12-18 Send the deck [via:: said", text)
+        self.assertIn("- 2026-12-14 call: called about the deck [via:: said", text)
+
+    def test_concurrent_writers(self):
+        def record(i):
+            payload = dict(SPEC, entry={"type": "note", "text": f"Note number {i}"}, followups=[], facts=[],
+                           source={"kind": "said", "quote": f"note {i} about Sanne"})
+            return self.kin("record", json.dumps(payload), "--json")
+
+        def log(i):
+            return self.kin("log", "Jan de Vries", f"Message {i}", "--type", "message")
+
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
+            results = list(pool.map(lambda f: f[0](f[1]), [(record, i) for i in range(8)] + [(log, i) for i in range(4)]))
+        for r in results:
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        text = (self.folder / "people/sanne-bakker.md").read_text()
+        self.assertEqual(sum(f"note: Note number {i} " in text for i in range(8)), 8)
+        lines = self.journal()
+        self.assertEqual(len(lines), 12)
+        for line in lines:
+            json.loads(line)
+        self.assertEqual(list((self.home / ".cache/kin").glob("*.lock")), [])
+
+    def test_private_never_in_output(self):
+        r = self.kin("private", "sanne")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        path = pathlib.Path(r.stdout.strip())
+        self.assertEqual(r.stdout.count("\n"), 1)
+        self.assertTrue(path.is_file())
+        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+        with path.open("a") as f:
+            f.write("- Partner: SENTINEL-7781\n")
+        seen = ""
+        for args in (["show", "sanne"], ["today"], ["due"], ["search", "Partner"], ["people"], ["who", "sanne"],
+                     ["record", json.dumps(SPEC)], ["changes"], ["lint"]):
+            r = self.kin(*args, "--json")
+            seen += r.stdout + r.stderr
+            r = self.kin(*args)
+            seen += r.stdout + r.stderr
+        self.assertNotIn("SENTINEL", seen)
+        for file in self.folder.rglob("*"):
+            if file.is_file():
+                self.assertNotIn("SENTINEL", file.read_text(errors="replace"), file)
+
+    def test_record_speed(self):
+        for i in range(300):
+            (self.folder / f"people/person-{i:03}.md").write_text(person(
+                f"id: p-{i:04}\nname: Person Number{i:03}\nemails: [p{i}@people.example]",
+                f"## Next\n- [ ] 2027-01-0{i % 9 + 1} Call back [via:: said 2026-12-01 10:00] ^k-1\n\n## Facts\n\n"
+                f"## Timeline\n- 2026-11-0{i % 9 + 1} call: Talked. [via:: said 2026-11-01 10:00] ^k-2\n\n## Notes\n"))
+        times = []
+        for i in range(5):
+            payload = dict(SPEC, source={"kind": "said", "quote": f"speed run {i}"}, followups=[], facts=[])
+            start = time.perf_counter()
+            r = self.kin("record", json.dumps(payload), "--json")
+            times.append((time.perf_counter() - start) * 1000)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        median = statistics.median(times)
+        print(f"\nkin record with 300 people: median {median:.0f} ms over 5 runs", file=sys.stderr)
+        self.assertLess(median, 100)
+
+    def test_undo_conflict(self):
+        change = self.ok("record", json.dumps(SPEC))["change"]
+        path = self.folder / "people/sanne-bakker.md"
+        path.write_text(path.read_text().replace("→ quote for 40 seats (2026-12-14)", "→ quote for 45 seats (2026-12-14)"))
+        r = self.kin("undo", change, "--edit", "2", "--json")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["status"], "conflict")
+        self.ok("undo", change, "--edit", "2", "--restore-anyway")
+        self.assertIn("- Wants: about 25 seats", path.read_text())
+
+    def test_no_display_window(self):
+        r = self.kin()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Usage", r.stderr)
+        self.assertEqual(r.stdout, "")
+
+
+if __name__ == "__main__":
+    unittest.main()
