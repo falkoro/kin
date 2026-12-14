@@ -130,8 +130,8 @@ ColumnLayout {
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: theme.rule }
             RowLayout {
                 Layout.fillWidth: true
-                Layout.topMargin: 8
-                Layout.bottomMargin: 8
+                Layout.topMargin: 4
+                Layout.bottomMargin: 4
                 spacing: 14
                 Label {
                     text: index + 1
@@ -229,7 +229,7 @@ ColumnLayout {
             required property var modelData
             required property int index
             Layout.fillWidth: true
-            implicitHeight: row.implicitHeight + 16
+            implicitHeight: row.implicitHeight + (block.wide ? 16 : 8)
             color: block.selected === index ? theme.rule : "transparent"
             radius: Math.min(4, theme.radius)
 
