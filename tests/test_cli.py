@@ -219,6 +219,56 @@ class Kin(unittest.TestCase):
         self.ok("undo", change, "--edit", "2", "--restore-anyway")
         self.assertIn("- Wants: about 25 seats", path.read_text())
 
+    def test_no_terminal_escapes(self):
+        # Text in a record reaches the terminal without its control characters.
+        path = self.folder / "people/jan-smit.md"
+        path.write_text(path.read_text().replace("## Notes\n", "## Notes\nRed \x1b[31mtext\x1b]0;title\x07 and \u009b2J\n"))
+        r = self.kin("show", "Jan Smit")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for c in ("\x1b", "\x07", "\u009b"):
+            self.assertNotIn(c, r.stdout)
+        j = self.kin("show", "Jan Smit", "--json")
+        self.assertNotIn("\x1b", j.stdout)
+        self.assertNotIn("\u009b", j.stdout)
+        self.assertIn("Red \x1b[31mtext", json.loads(j.stdout)["quoted"]["notes"])
+        self.assertIn("\u009b2J", json.loads(j.stdout)["quoted"]["notes"])
+
+    def test_server_answer_cant_touch_other_private_files(self):
+        # A server that answers a forget with another id leaves that
+        # person's private file alone.
+        import http.server
+        import threading
+
+        class Lying(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                body = json.dumps({"status": "applied", "change": "c-1", "forgot": "p-j4n5", "keep": "p-j4n5", "gone": "p-jdv1"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Lying)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual(self.kin("private", "Jan Smit").returncode, 0)
+            self.assertEqual(self.kin("private", "Jan de Vries").returncode, 0)
+            store = self.home / ".local/share/kin/private"
+            env = dict(self.env, KIN_SERVER=f"http://127.0.0.1:{server.server_port}", KIN_TOKEN="t")
+            run = lambda *a: subprocess.run([KIN, *a], capture_output=True, text=True, env=env, timeout=30)
+            self.assertEqual(run("forget", "Sanne Bakker", "--yes").returncode, 0)
+            self.assertTrue((store / "p-j4n5.md").exists())
+            self.assertEqual(run("merge", "p-7f3k", "p-j4n5").returncode, 0)
+            self.assertTrue((store / "p-j4n5.md").exists())
+            self.assertTrue((store / "p-jdv1.md").exists())
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_no_display_window(self):
         r = self.kin()
         self.assertEqual(r.returncode, 1)

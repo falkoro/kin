@@ -1,5 +1,7 @@
 #include "cli.h"
 
+#include "mcp.h"
+
 #include <QCoreApplication>
 #include <QFile>
 #include <QJsonArray>
@@ -46,6 +48,7 @@ const char *usage =
     "\n"
     "This computer:\n"
     "  kin private <person>                the path of their private facts file\n"
+    "  kin mcp [--scope upkeep]            Kin's tools for an agent, over MCP on stdio\n"
     "  kin --help | --version\n"
     "\n"
     "With --json every command prints JSON. Exit 0 on success; 1 with the reason\n"
@@ -68,9 +71,25 @@ const QHash<QString, QStringList> &positionals() {
 const QSet<QString> booleanFlags{"json", "drop", "yes", "fix", "restore-anyway", "allow-past"};
 const QSet<QString> numberFlags{"limit", "edit"};
 
-void out(const QString &text) { fputs(text.toUtf8().constData(), stdout); }
+// Text from the records, or from a server, could carry terminal escape
+// sequences. None reach the terminal: JSON gets them as \u escapes, text
+// loses them.
+QString clean(const QString &s, bool json = false) {
+    QString r;
+    r.reserve(s.size());
+    for (const QChar c : s) {
+        const ushort u = c.unicode();
+        if ((u >= 0x20 && u < 0x7f) || u > 0x9f || c == '\n' || c == '\t')
+            r += c;
+        else if (json)
+            r += QString("\\u%1").arg(u, 4, 16, QChar('0'));
+    }
+    return r;
+}
+
+void out(const QString &text) { fputs(clean(text).toUtf8().constData(), stdout); }
 int fail(const QString &message) {
-    fputs(("kin: " + message + "\n").toUtf8().constData(), stderr);
+    fputs(("kin: " + clean(message) + "\n").toUtf8().constData(), stderr);
     return 1;
 }
 
@@ -312,7 +331,7 @@ bool wantsWindow(const QStringList &args) {
 }
 
 bool isCommand(const QStringList &args) {
-    return !args.isEmpty() && (positionals().contains(args.first()) || args.first() == "private");
+    return !args.isEmpty() && (positionals().contains(args.first()) || args.first() == "private" || args.first() == "mcp");
 }
 
 int runCli(const QStringList &args) {
@@ -331,6 +350,8 @@ int runCli(const QStringList &args) {
         fputs(usage, stderr);
         return 1;
     }
+    if (command == "mcp")
+        return runMcp(args.mid(1));
     Dispatch dispatch = Dispatch::fromEnvironment();
     if (command == "private")
         return privateCommand(dispatch, args.mid(1));
@@ -345,13 +366,19 @@ int runCli(const QStringList &args) {
         return fail(r.error);
 
     // The private file follows a merge or a forget made from this computer.
+    // A server's answer moves or deletes only the files of the ids typed
+    // here, so a server that answers wrongly can't touch anyone else's.
     if (r.code == 0 && r.json["status"].toString() == "applied") {
         PrivateStore store(PrivateStore::defaultDirectory());
-        if (command == "merge")
-            store.move(r.json["gone"].toString(), r.json["keep"].toString());
-        else if (command == "forget")
-            store.remove(r.json["forgot"].toString());
+        const auto typed = [&](const QString &key, const QString &id) { return !dispatch.remote() || (*parsed)[key].toString() == id; };
+        const QString keep = r.json["keep"].toString(), gone = r.json["gone"].toString(), forgot = r.json["forgot"].toString();
+        if (command == "merge" && typed("keep", keep) && typed("gone", gone))
+            store.move(gone, keep);
+        else if (command == "forget" && typed("person", forgot))
+            store.remove(forgot);
+        else if (command == "forget" && QFile::exists(store.path(forgot)))
+            fail("your private notes on them stay on this computer, in " + store.path(forgot) + "; delete that file to drop them too");
     }
-    out(json ? QString::fromUtf8(QJsonDocument(r.json).toJson(QJsonDocument::Indented)) : text(command, r.json));
+    out(json ? clean(QString::fromUtf8(QJsonDocument(r.json).toJson(QJsonDocument::Indented)), true) : text(command, r.json));
     return r.code;
 }

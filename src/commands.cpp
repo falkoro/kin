@@ -240,7 +240,11 @@ const QHash<QString, Handler> &table() {
         {"drop-rhythm", [](const QJsonObject &a, Context &c) { return fromResult(c.writer.dropRhythm(str(a, "person"), c.actor)); }},
         {"clear-deck", [](const QJsonObject &a, Context &c) { return fromResult(c.writer.clearDeck(a["drop"].toBool(), c.actor, c.today)); }},
         {"new", [](const QJsonObject &a, Context &c) {
-             QJsonObject fields{{"name", str(a, "name")}, {"kind", str(a, "kind")}, {"org", str(a, "org")}};
+             QJsonObject fields{{"name", str(a, "name")}, {"kind", str(a, "kind")}, {"org", str(a, "org")}, {"how_we_met", str(a, "how_we_met")}};
+             for (const char *key : {"emails", "phones", "aliases"}) {
+                 if (a[key].isArray())
+                     fields[key] = a[key];
+             }
              if (!str(a, "email").isEmpty())
                  fields["emails"] = QJsonArray{str(a, "email")};
              return fromResult(c.writer.createPerson(fields, a["yes"].toBool(), sourceFrom(a["source"].toObject()), c.actor));
