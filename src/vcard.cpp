@@ -1,5 +1,7 @@
 #include "vcard.h"
 
+#include "personfile.h"
+
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QStringDecoder>
@@ -9,14 +11,17 @@ QJsonObject Card::toJson() const {
     return {{"name", name}, {"emails", QJsonArray::fromStringList(emails)}, {"phones", QJsonArray::fromStringList(phones)}, {"org", org}};
 }
 
+// Every card reaches Kin through here, from any client, so each value is
+// made one clean line: a line break in an email must not become a new key
+// in someone's front matter.
 Card Card::fromJson(const QJsonObject &o) {
     Card c;
-    c.name = o["name"].toString().trimmed();
+    c.name = cleanText(o["name"].toString());
     for (const QJsonValue &v : o["emails"].toArray())
-        c.emails << v.toString().trimmed();
+        c.emails << cleanText(v.toString());
     for (const QJsonValue &v : o["phones"].toArray())
-        c.phones << v.toString().trimmed();
-    c.org = o["org"].toString().trimmed();
+        c.phones << cleanText(v.toString());
+    c.org = cleanText(o["org"].toString());
     c.emails.removeAll(QString());
     c.phones.removeAll(QString());
     return c;

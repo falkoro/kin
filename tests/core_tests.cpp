@@ -1803,6 +1803,17 @@ private slots:
         QCOMPARE(waiting[0].call["name"].toString(), QString("Jan Smit"));
     }
 
+    // Cards come from any client: each value arrives as one clean line, so a
+    // line break can't add a key to someone's front matter.
+    void cardsAreCleanLines() {
+        const Card c = Card::fromJson({{"name", "Eve Example\nrhythm: 1d"},
+                                       {"emails", QJsonArray{"eve@eve.example\nkind: lead", "  "}},
+                                       {"phones", QJsonArray{"+31 6 5555 0177\r\norg: x"}}, {"org", "Acme\n---"}});
+        for (const QString &value : QStringList{c.name, c.org} + c.emails + c.phones)
+            QVERIFY2(!value.contains('\n') && !value.contains('\r'), qPrintable(value));
+        QCOMPARE(c.emails.size(), 1);
+    }
+
     void thousandCardsUnderASecond() {
         Board b;
         QByteArray data;

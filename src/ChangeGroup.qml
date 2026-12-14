@@ -82,6 +82,7 @@ ColumnLayout {
         spacing: 10
         Icon { name: Words.icon(block.group); color: theme.secondary }
         Label {
+            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: Words.source(block.group, backend.today, translator.language)
             color: theme.secondary
@@ -98,6 +99,7 @@ ColumnLayout {
 
     // The sentence, or the mail's subject.
     Label {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.leftMargin: block.wide ? 12 : 0
         Layout.rightMargin: block.wide ? 12 : 0
@@ -120,6 +122,7 @@ ColumnLayout {
 
     // An import: one card at a time, with who in Kin it may be.
     Label {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: block.card !== null && !block.wide
         text: block.card ? qsTr("Card %1 of %2: %3").arg(Math.min(block.step, block.cards.length - 1) + 1).arg(block.cards.length)
@@ -131,6 +134,7 @@ ColumnLayout {
 
     // Waiting: which person was meant. Nothing is written until you choose.
     Label {
+        textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: block.waiting && !block.wide
         text: qsTr("Which %1? Nothing is written until you choose.").arg(block.group.who || "")
@@ -160,11 +164,13 @@ ColumnLayout {
                     Layout.preferredWidth: 14
                 }
                 Label {
+                    textFormat: Text.PlainText
                     text: modelData.name
                     color: theme.bright
                     font.pixelSize: theme.textSize + 3
                 }
                 Label {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: modelData.id === "" ? qsTr("adds a person called %1").arg(block.card ? block.card.name : block.group.who || "")
                           : block.card ? qsTr("adds what the card has to %1").arg(modelData.name)
@@ -205,6 +211,7 @@ ColumnLayout {
             spacing: 12
             Label { Layout.preferredWidth: 100; text: qsTr("Import"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
             Label {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: qsTr("%Ln cards", "", (block.group.cards || []).length)
                 color: theme.bright
@@ -237,7 +244,7 @@ ColumnLayout {
             anchors.rightMargin: 12
             spacing: 12
             Label { Layout.preferredWidth: 100; text: qsTr("Pending"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
-            Label { Layout.preferredWidth: 150; text: qsTr("%1 →").arg(block.group.who || ""); color: theme.bright; font.pixelSize: theme.textSize + 2; elide: Text.ElideRight }
+            Label { textFormat: Text.PlainText; Layout.preferredWidth: 150; text: qsTr("%1 →").arg(block.group.who || ""); color: theme.bright; font.pixelSize: theme.textSize + 2; elide: Text.ElideRight }
             Repeater {
                 model: block.waiting && block.wide ? (block.group.candidates || []).map(c => c.name).concat([qsTr("New person")]) : []
                 delegate: KeyHint {
