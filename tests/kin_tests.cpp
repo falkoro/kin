@@ -1019,6 +1019,22 @@ private slots:
         QTRY_VERIFY(o.board.file("people/amara-okafor.md") != before);
     }
 
+    // To review shows only the groups that fit whole, then says how many
+    // more Changes has; with room for all, the line goes.
+    void toReviewEndsOnWholeGroups() {
+        Open o;
+        QVERIFY(o.start());
+        o.w->window->resize(1440, 900);
+        auto *more = o.w->find("reviewMore");
+        QVERIFY(more);
+        QTRY_VERIFY(more->isVisible());
+        QCOMPARE(more->property("text").toString(), QString("1 more in Changes"));
+        QVERIFY(more->y() + more->height() <= more->parentItem()->height());
+        o.w->window->resize(1440, 1400);
+        QTRY_VERIFY(!more->isVisible());
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
     void firstRunEmptyStates() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language");

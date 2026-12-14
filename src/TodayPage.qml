@@ -26,10 +26,13 @@ Item {
             m[p.id] = p.kind;
         return m;
     }
-    // To review's rows you can move through: a waiting sentence, a job, or a line written.
+    // To review's rows you can move through: a waiting sentence, a job, or a line
+    // written, in the groups shown.
     readonly property var targets: {
         const t = [];
         backend.review.forEach((g, gi) => {
+            if (gi >= reviewList.shown)
+                return;
             if (g.kind === "changes")
                 g.items.forEach((it, ii) => t.push({ g: gi, i: ii }));
             else
@@ -288,13 +291,29 @@ Item {
                     }
                 }
 
-                Flickable {
+                // Only whole groups: the first that doesn't fit, and all after
+                // it, give way to a line saying how many more Changes has.
+                Item {
                     id: reviewList
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    contentHeight: groups.implicitHeight
                     clip: true
-                    boundsBehavior: Flickable.StopAtBounds
+
+                    readonly property int shown: {
+                        const n = groupRepeater.count;
+                        if (groups.implicitHeight <= height)
+                            return n;
+                        const room = height - moreLine.implicitHeight - groups.spacing;
+                        let k = 0;
+                        while (k < n) {
+                            const g = groupRepeater.itemAt(k);
+                            if (!g || g.y + g.height > room)
+                                break;
+                            k++;
+                        }
+                        return Math.max(1, k);
+                    }
+                    readonly property int hidden: groupRepeater.count - shown
 
                     ColumnLayout {
                         id: groups
@@ -309,11 +328,15 @@ Item {
                             font.pixelSize: theme.textSize + 2
                         }
                         Repeater {
+                            id: groupRepeater
                             model: backend.review
+                            // Hidden by opacity, so each still has its place to measure.
                             delegate: ChangeGroup {
                                 required property var modelData
                                 required property int index
                                 Layout.fillWidth: true
+                                opacity: index < reviewList.shown ? 1 : 0
+                                enabled: index < reviewList.shown
                                 group: modelData
                                 selected: page.inReview && page.target && page.target.g === index ? page.target.i : -2
                                 onPick: row => {
@@ -322,6 +345,18 @@ Item {
                                 }
                             }
                         }
+                    }
+                    Label {
+                        id: moreLine
+                        objectName: "reviewMore"
+                        visible: reviewList.hidden > 0
+                        y: {
+                            const last = groupRepeater.itemAt(reviewList.shown - 1);
+                            return last ? last.y + last.height + groups.spacing : 0;
+                        }
+                        text: qsTr("%Ln more in Changes", "", reviewList.hidden)
+                        color: theme.secondary
+                        font.pixelSize: theme.textSize + 1
                     }
                 }
 

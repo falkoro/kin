@@ -43,6 +43,10 @@
     "one": "Én mere forfalder i dag: %1",
     "other": "%Ln mere forfalder i dag, blandt dem %1"
   },
+  "%Ln more in Changes": {
+    "one": "%Ln mere i Ændringer",
+    "other": "%Ln mere i Ændringer"
+  },
   "%Ln more, among them %1": {
     "one": "Én mere: %1",
     "other": "%Ln mere, blandt dem %1"
