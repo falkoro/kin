@@ -57,7 +57,8 @@ public:
         QString folder;
         QMap<QString, PersonText> texts;    // by path relative to the folder; a QMap so pointers survive inserts
         QHash<QString, QString> original;   // what each held when loaded
-        QSet<QString> created, removed;
+        QSet<QString> created, removed, refused;   // refused: paths outside people/ and orgs/
+        static bool allowed(const QString &path);
         PersonText *open(const QString &path, QString *error);   // nullptr when it can't be read
         PersonText &create(const QString &path, const QString &text);
         void remove(const QString &path);
@@ -65,12 +66,12 @@ public:
     };
     using Build = std::function<bool(Change &, Files &, QString *reason)>;
     Result commit(Change change, const Build &build, bool refuseOnFalse = true);
+    Change start(const QString &op, const Actor &, const Source & = {}, const QJsonObject &call = {}) const;
     QString newPersonText(const QJsonObject &fields, const QString &id, QString orgId) const;   // front matter and the four headings
 
 private:
     Result recordImpl(QJsonObject payload, Actor actor, QDate today, const QString &resolves);
     Result found(const QString &who, const Record **record);   // a plain error unless `who` is one record
-    Change start(const QString &op, const Actor &, const Source & = {}, const QJsonObject &call = {}) const;
 
     QString m_folder, m_lockPath;
     Vault m_vault;

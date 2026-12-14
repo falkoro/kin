@@ -61,6 +61,8 @@ public:
     bool restoreKey(const QString &key, const QString &lines); // "" removes the key
     QString keyText(const QString &key) const;                 // the key's lines, joined with "\n"
     void appendToNotes(const QStringList &lines);              // only a merge moves your own text here
+    QStringList sectionLines(Section section) const;           // its non-blank lines
+    QStringList addMissingHeadings();                          // the headings it added
 
 private:
     QPair<int, int> range(Section section) const;   // heading line, end (exclusive); heading -1 when absent

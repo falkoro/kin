@@ -49,7 +49,7 @@ public:
     std::optional<Change> sameSource(const Source &source, const QString &subject) const;
     // Replaces every text of the changes about `subject` with "[forgotten]",
     // rewriting each journal file atomically. The caller holds the write lock.
-    bool scrub(const QString &subject, QString *error);
+    bool scrub(const QString &subject, const QStringList &names, QString *error);   // names: what a call's who may have said
 
 private:
     struct FileState { QDateTime born; qint64 offset = 0; QVector<Change> changes; int bad = 0; };

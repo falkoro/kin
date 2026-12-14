@@ -270,39 +270,57 @@ std::optional<Change> Journal::sameSource(const Source &source, const QString &s
     return std::nullopt;
 }
 
-bool Journal::scrub(const QString &subject, QString *error) {
+bool Journal::scrub(const QString &subject, const QStringList &names, QString *error) {
     const QDir dir(m_folder + "/.kin");
     const QString forgotten = "[forgotten]";
-    for (const QString &name : dir.entryList({"changes-*.jsonl"}, QDir::Files, QDir::Name)) {
+    struct Line { QByteArray raw; Change change; bool parsed = false; };
+    QHash<QString, QVector<Line>> files;
+    const QStringList fileNames = dir.entryList({"changes-*.jsonl"}, QDir::Files, QDir::Name);
+    for (const QString &name : fileNames) {
         QFile in(dir.filePath(name));
         if (!in.open(QIODevice::ReadOnly)) {
             *error = "can't read " + name + ": " + in.errorString();
             return false;
         }
+        for (const QByteArray &raw : in.readAll().split('\n')) {
+            if (raw.isEmpty())
+                continue;
+            const QJsonObject o = QJsonDocument::fromJson(raw).object();
+            files[name] << Line{raw, Change::fromJson(o), !o.isEmpty()};
+        }
+    }
+    // A change is about them when it names them, lists them as a candidate, or
+    // settles or undoes a change that is (its echo repeats that change's text).
+    QSet<QString> about;
+    auto direct = [&](const Change &c) {
+        const QString who = c.call["who"].toString().trimmed();
+        return c.subject() == subject || who == subject
+               || std::any_of(names.begin(), names.end(), [&](const QString &n) { return !n.isEmpty() && n.compare(who, Qt::CaseInsensitive) == 0; })
+               || std::any_of(c.edits.begin(), c.edits.end(), [&](const Edit &e) { return e.subject == subject; })
+               || std::any_of(c.candidates.begin(), c.candidates.end(), [&](const QJsonValue &v) { return v.toObject()["id"].toString() == subject; });
+    };
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const QVector<Line> &lines : std::as_const(files)) {
+            for (const Line &l : lines) {
+                if (!l.parsed || about.contains(l.change.id))
+                    continue;
+                if (direct(l.change) || about.contains(l.change.resolves) || about.contains(l.change.undoes)) {
+                    about << l.change.id;
+                    grew = true;
+                }
+            }
+        }
+    }
+    for (const QString &name : fileNames) {
         QByteArray out;
         bool touched = false;
-        for (const QByteArray &line : in.readAll().split('\n')) {
-            if (line.isEmpty())
-                continue;
-            QJsonObject o = QJsonDocument::fromJson(line).object();
-            Change c = Change::fromJson(o);
-            const bool about = c.subject() == subject || c.call["who"].toString() == subject
-                               || std::any_of(c.edits.begin(), c.edits.end(), [&](const Edit &e) { return e.subject == subject; });
-            QJsonArray candidates;
-            for (const QJsonValue &v : c.candidates) {
-                if (v.toObject()["id"].toString() != subject)
-                    candidates << v;
-            }
-            if (o.isEmpty() || (!about && candidates.size() == c.candidates.size())) {
-                out += line + '\n';
+        for (const Line &l : std::as_const(files[name])) {
+            if (!l.parsed || !about.contains(l.change.id)) {
+                out += l.raw + '\n';
                 continue;
             }
-            c.candidates = candidates;
-            if (!about) {
-                out += QJsonDocument(c.toJson()).toJson(QJsonDocument::Compact) + '\n';
-                touched = true;
-                continue;
-            }
+            Change c = l.change;
             for (Edit &e : c.edits) {
                 if (e.subject != subject)
                     continue;
@@ -312,6 +330,12 @@ bool Journal::scrub(const QString &subject, QString *error) {
                     e.after = forgotten;
                 e.file = forgotten;
             }
+            QJsonArray candidates;
+            for (const QJsonValue &v : std::as_const(c.candidates)) {
+                if (v.toObject()["id"].toString() != subject)
+                    candidates << v;
+            }
+            c.candidates = candidates;
             if (!c.source.quote.isEmpty())
                 c.source.quote = forgotten;
             if (!c.source.title.isEmpty())

@@ -4,6 +4,7 @@
 
 #include "dates.h"
 #include "frontmatter.h"
+#include "lint.h"
 #include "personfile.h"
 #include "vault.h"
 #include "writer.h"
@@ -1025,6 +1026,243 @@ private slots:
     }
 };
 
+namespace {
+
+// J. Smit, the same man as Jan Smit, written down twice.
+const char *jSmit =
+    "---\n"
+    "id: p-js22\n"
+    "name: J. Smit\n"
+    "emails: [jan@smit.example]\n"
+    "how_we_met: The 2025 fair\n"
+    "---\n"
+    "\n"
+    "## Next\n"
+    "- [ ] 2027-01-05 Call about the van [via:: said 2026-12-01 10:00] ^k-11\n"
+    "\n"
+    "## Facts\n"
+    "- Drives: a red van [via:: said 2026-12-01 10:00] ^k-12\n"
+    "\n"
+    "## Timeline\n"
+    "- 2026-12-01 call: Talked about the van. [via:: said 2026-12-01 10:00] ^k-13\n"
+    "\n"
+    "## Notes\n"
+    "Likes trains.\n";
+
+// Every file under `folder`, by relative path.
+QMap<QString, QByteArray> snapshot(const QString &folder) {
+    QMap<QString, QByteArray> out;
+    QDirIterator it(folder, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        if (path.contains("/.kin/"))
+            continue;
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly))
+            out.insert(QDir(folder).relativeFilePath(path), file.readAll());
+    }
+    return out;
+}
+
+void copyTree(const QString &from, const QString &to) {
+    QDirIterator it(from, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        const QString target = to + '/' + QDir(from).relativeFilePath(path);
+        QDir().mkpath(QFileInfo(target).absolutePath());
+        QVERIFY(QFile::copy(path, target));
+        QFile(target).setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    }
+}
+
+int countOf(const QVector<Problem> &problems, const QString &part) {
+    return std::count_if(problems.begin(), problems.end(), [&](const Problem &p) { return p.message.contains(part); });
+}
+
+} // namespace
+
+class MergeTests : public QObject {
+    Q_OBJECT
+private slots:
+    void mergeJoinsAndKeepsSources() {
+        Board b;
+        put(b.dir.path(), "people/jan-smit.md", person("id: p-j4n5\nname: Jan Smit",
+            "## Next\n\n## Facts\n\n## Timeline\n- 2026-11-20 coffee: First coffee. [via:: said 2026-11-20 09:00] ^k-11\n\n## Notes\nTall.\n"));
+        put(b.dir.path(), "people/j-smit.md", jSmit);
+        const QMap<QString, QByteArray> before = snapshot(b.dir.path());
+
+        const Result r = b.w().merge("p-j4n5", "p-js22", Actor{});
+        QCOMPARE(r.status, QString("applied"));
+        QCOMPARE(r.echo, QString("Merged J. Smit into Jan Smit"));
+        QCOMPARE(r.extra["keep"].toString(), QString("p-j4n5"));
+        QCOMPARE(r.extra["gone"].toString(), QString("p-js22"));
+        QVERIFY(!QFile::exists(b.dir.path() + "/people/j-smit.md"));
+        QCOMPARE(b.journalLines().size(), 1);
+
+        const QString text = b.read("people/jan-smit.md");
+        QVERIFY(text.contains("- [ ] 2027-01-05 Call about the van [via:: said 2026-12-01 10:00] ^k-"));
+        QVERIFY(text.contains("- Drives: a red van [via:: said 2026-12-01 10:00] ^k-12\n"));
+        const int first = text.indexOf("- 2026-11-20 coffee: First coffee."), second = text.indexOf("- 2026-12-01 call: Talked about the van.");
+        QVERIFY(second > 0 && first > second);   // the timeline runs newest first
+        QCOMPARE(text.count("^k-11"), 1);   // gone's ^k-11 got a new id
+        const FrontMatter fm = PersonText(text).frontMatter();
+        QCOMPARE(fm.list("aliases"), QStringList{"J. Smit"});
+        QCOMPARE(fm.list("emails"), QStringList{"jan@smit.example"});
+        QCOMPARE(fm.scalar("how_we_met"), QString("The 2025 fair"));
+        QVERIFY(text.contains("From J. Smit:\nLikes trains.\n"));
+        QVERIFY(text.indexOf("Tall.") > text.indexOf("## Notes") && text.indexOf("From J. Smit:") > text.indexOf("Tall."));
+
+        b.w().vault().refresh();
+        QCOMPARE(b.w().vault().resolve("jan@smit.example").record->id, QString("p-j4n5"));
+
+        QCOMPARE(b.w().undo(r.change, -1, Actor{}).status, QString("applied"));
+        QCOMPARE(snapshot(b.dir.path()), before);
+    }
+
+    void mergeRewritesLinks() {
+        Board b;
+        put(b.dir.path(), "people/j-smit.md", jSmit);
+        QString sanne = sanneBefore;
+        sanne.replace("## Timeline\n", "- Introduced by: [[j-smit]] and [[j-smit|Jan]], not [[j-smithers]]\n\n## Timeline\n");
+        put(b.dir.path(), "people/sanne-bakker.md", sanne.toUtf8());
+        put(b.dir.path(), "people/jan-de-vries.md", person("id: p-jdv1\nname: Jan de Vries\ndistinct_from: [p-js22]"));
+        const QMap<QString, QByteArray> before = snapshot(b.dir.path());
+
+        const Result r = b.w().merge("Jan Smit", "p-js22", Actor{});
+        QCOMPARE(r.status, QString("applied"));
+        const QString now = b.read("people/sanne-bakker.md");
+        QVERIFY(now.contains("- Introduced by: [[jan-smit]] and [[jan-smit|Jan]], not [[j-smithers]]\n"));
+        QCOMPARE(PersonText(b.read("people/jan-de-vries.md")).frontMatter().list("distinct_from"), QStringList{"p-j4n5"});
+
+        QCOMPARE(b.w().undo(r.change, -1, Actor{}).status, QString("applied"));
+        QCOMPARE(snapshot(b.dir.path()), before);
+    }
+
+    void mergeRefusesNonsense() {
+        Board b;
+        QCOMPARE(b.w().merge("p-j4n5", "p-j4n5", Actor{}).status, QString("error"));
+        QCOMPARE(b.w().merge("p-j4n5", "o-acme", Actor{}).status, QString("error"));
+        QCOMPARE(b.w().merge("p-j4n5", "p-nobody", Actor{}).status, QString("error"));
+        QVERIFY(b.journalLines().isEmpty());
+    }
+};
+
+class ForgetTests : public QObject {
+    Q_OBJECT
+private slots:
+    void forgetScrubsJournal() {
+        Board b;
+        b.w().record(specPayload(), Actor{}, kToday);
+        b.w().addFollowup("Jan Smit", QDate(2027, 1, 4), "Return the ladder", said, false, Actor{}, kToday);
+        const Result r = b.w().forget("Sanne", Actor{}, false, kToday);
+        QCOMPARE(r.status, QString("applied"));
+        QCOMPARE(r.echo, QString("Forgot Sanne Bakker."));
+        QVERIFY(!QFile::exists(b.dir.path() + "/people/sanne-bakker.md"));
+
+        const QStringList lines = b.journalLines();
+        QCOMPARE(lines.size(), 3);
+        for (const QString &line : lines) {
+            for (const char *trace : {"Sanne", "Bakker", "sanne@acme", "40 seats", "Wants"})
+                QVERIFY2(!line.contains(trace), qPrintable(line));
+        }
+        QVERIFY(lines[1].contains("Return the ladder"));   // Jan's change is his own
+        const QJsonObject last = QJsonDocument::fromJson(lines[2].toUtf8()).object();
+        QCOMPARE(last["op"].toString(), QString("forget"));
+        QCOMPARE(last["call"].toObject()["subject"].toString(), QString("p-7f3k"));
+        QVERIFY(!b.w().vault().resolve("Sanne").record);
+    }
+
+    void forgetNamesBackupDate() {
+        Board b;
+        const Result on = b.w().forget("Sanne Bakker", Actor{}, true, kToday);
+        QCOMPARE(on.echo, QString("Forgot Sanne Bakker. Sanne Bakker stays in the nightly backups until Wed 13 Jan 2027."));
+        QCOMPARE(on.extra["backups_until"].toString(), QString("2027-01-13"));
+        QCOMPARE(on.toJson()["backups_until"].toString(), QString("2027-01-13"));
+        const Result off = b.w().forget("Jan Smit", Actor{}, false, kToday);
+        QCOMPARE(off.echo, QString("Forgot Jan Smit."));
+        QVERIFY(!off.extra.contains("backups_until"));
+    }
+};
+
+class LintTests : public QObject {
+    Q_OBJECT
+private slots:
+    void lintReportsAndFixes() {
+        QTemporaryDir dir, locks;
+        copyTree(KIN_FIXTURES "/odd", dir.path());
+        put(dir.path(), "people/no-id.md", person("name: Nobody Yet", "## Next\n\n## Facts\n\n## Timeline\n\n## Notes\n"));
+        put(dir.path(), "people/lena-lines.md", person("id: p-l1n3\nname: Lena Lines\norg: o-nowhere",
+            "## Next\n"
+            "- [ ] call back soon\n"
+            "- [ ] 2027-01-05 Send the deck [via:: said 2026-12-01 10:00]\n"
+            "\n## Facts\n"
+            "- Likes: tea [via:: said 2026-12-01 10:00] ^k-11\n"
+            "- Drinks: coffee [via:: said 2026-12-01 10:00] ^k-11\n"
+            "\n## Timeline\n"
+            "- sometime last year we met\n"));
+        put(dir.path(), "people/jan-smit-twice.md", person("id: p-js2\nname: Jan Smit", "## Next\n\n## Facts\n\n## Timeline\n\n## Notes\n"));
+        Writer w(dir.path(), "test", locks.path());
+        const QMap<QString, QByteArray> before = snapshot(dir.path());
+
+        const LintReport seen = lint(w, false, Actor{});
+        QVERIFY(seen.fixed.isEmpty() && seen.change.isEmpty());
+        QCOMPARE(snapshot(dir.path()), before);
+        const QVector<Problem> &p = seen.problems;
+        QCOMPARE(countOf(p, "a line Kin wrote has lost its id"), 1);
+        QCOMPARE(countOf(p, "the id ^k-11 is used twice"), 1);
+        QCOMPARE(countOf(p, "a follow-up without a date"), 1);
+        QCOMPARE(countOf(p, "an entry Kin can't read"), 1);
+        QCOMPARE(countOf(p, "the org \"o-nowhere\" isn't in Kin"), 1);
+        QCOMPARE(countOf(p, "no id; kin lint --fix"), 1);
+        QCOMPARE(countOf(p, "kin merge"), 1);
+        QVERIFY(countOf(p, "kin merge p-j4n5 p-js2") + countOf(p, "kin merge p-js2 p-j4n5") == 1);
+        QCOMPARE(countOf(p, "no \"## Notes\" heading"), 4);   // Lena, Jan Smit, Sanne, Acme
+        QCOMPARE(countOf(p, "conflict"), 1);
+        QCOMPARE(countOf(p, "not valid UTF-8"), 1);
+        QCOMPARE(countOf(p, "not a text file"), 1);
+        QCOMPARE(countOf(p, "an empty file"), 1);
+        QCOMPARE(countOf(p, "the same id as"), 1);
+
+        const LintReport fixed = lint(w, true, Actor{});
+        QVERIFY(!fixed.change.isEmpty());
+        QVERIFY(!fixed.fixed.isEmpty());
+        const QVector<Problem> &left = fixed.problems;
+        for (const char *gone : {"lost its id", "used twice", "no id", "heading"})
+            QVERIFY2(countOf(left, gone) == 0, gone);
+        QCOMPARE(countOf(left, "a follow-up without a date"), 1);
+        QCOMPARE(countOf(left, "an entry Kin can't read"), 1);
+        QCOMPARE(countOf(left, "isn't in Kin"), 1);
+        QCOMPARE(countOf(left, "kin merge"), 1);
+        QCOMPARE(countOf(left, "not valid UTF-8"), 1);
+
+        QFile lena(dir.path() + "/people/lena-lines.md");
+        QVERIFY(lena.open(QIODevice::ReadOnly));
+        const QString text = QString::fromUtf8(lena.readAll());
+        QCOMPARE(text.count("^k-11"), 1);
+        QVERIFY(text.contains(QRegularExpression("Send the deck \\[via:: said 2026-12-01 10:00\\] \\^k-[a-z0-9]{4}\\n")));
+        QVERIFY(text.contains("## Notes"));
+        QFile noId(dir.path() + "/people/no-id.md");
+        QVERIFY(noId.open(QIODevice::ReadOnly));
+        QVERIFY(QString::fromUtf8(noId.readAll()).contains(QRegularExpression("\\nid: p-[a-z0-9]{4}\\n")));
+
+        QCOMPARE(w.journal().all().size(), 1);
+        QCOMPARE(w.undo(fixed.change, -1, Actor{}).status, QString("applied"));
+        QCOMPARE(snapshot(dir.path()), before);
+    }
+
+    void lintCleanFolderSaysNothing() {
+        Board b;
+        put(b.dir.path(), "orgs/acme.md", person("id: o-acme\nname: Acme", "## Next\n\n## Facts\n\n## Timeline\n\n## Notes\n"));
+        put(b.dir.path(), "people/jan-de-vries.md", person("id: p-jdv1\nname: Jan de Vries", "## Next\n\n## Facts\n\n## Timeline\n\n## Notes\n"));
+        const LintReport r = lint(b.w(), true, Actor{});
+        for (const Problem &p : r.problems)
+            qWarning() << p.file << p.line << p.message;
+        QVERIFY(r.problems.isEmpty());
+        QVERIFY(r.change.isEmpty());
+        QVERIFY(b.journalLines().isEmpty());
+    }
+};
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     int failed = 0;
@@ -1035,6 +1273,9 @@ int main(int argc, char **argv) {
     { WriterTests t; failed |= QTest::qExec(&t, argc, argv); }
     { RecordTests t; failed |= QTest::qExec(&t, argc, argv); }
     { UndoTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { MergeTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { ForgetTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { LintTests t; failed |= QTest::qExec(&t, argc, argv); }
     return failed;
 }
 

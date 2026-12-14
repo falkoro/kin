@@ -92,7 +92,19 @@ QJsonArray candidatesJson(const QVector<Candidate> &candidates, const Vault &vau
     return out;
 }
 
+// Kin writes only people/<name>.md and orgs/<name>.md. Paths also come from
+// the journal (undo), which a synced folder may have received from elsewhere,
+// so every file access checks the path first.
+bool Writer::Files::allowed(const QString &path) {
+    static const QRegularExpression shape("^(people|orgs)/[^/\\\\]+\\.md$");
+    return shape.match(path).hasMatch() && !path.contains("..") && !QFileInfo(path).fileName().startsWith('.');
+}
+
 PersonText *Writer::Files::open(const QString &path, QString *error) {
+    if (!allowed(path)) {
+        *error = "\"" + path + "\" isn't a file Kin writes";
+        return nullptr;
+    }
     if (removed.contains(path)) {
         *error = path + " is gone";
         return nullptr;
@@ -116,6 +128,8 @@ PersonText *Writer::Files::open(const QString &path, QString *error) {
 }
 
 PersonText &Writer::Files::create(const QString &path, const QString &text) {
+    if (!allowed(path))
+        refused << path;
     created << path;
     removed.remove(path);
     original.insert(path, QString());
@@ -123,6 +137,10 @@ PersonText &Writer::Files::create(const QString &path, const QString &text) {
 }
 
 void Writer::Files::remove(const QString &path) {
+    if (!allowed(path)) {
+        refused << path;
+        return;
+    }
     QString ignored;
     if (!created.contains(path))
         open(path, &ignored);   // so a failed commit can put it back
@@ -164,7 +182,8 @@ Result Writer::commit(Change change, const Build &build, bool refuseOnFalse) {
     if (!lock.tryLock(10000))
         return {"failed", {}, {}, "another write held Kin's folder for 10 seconds; nothing was changed", {}, {}, {}};
     m_vault.refresh();
-    Files files{m_folder, {}, {}, {}, {}};
+    Files files;
+    files.folder = m_folder;
     QString reason;
     if (!build(change, files, &reason)) {
         if (change.status == "conflict" || change.status == "error" || !refuseOnFalse)
@@ -174,6 +193,14 @@ Result Writer::commit(Change change, const Build &build, bool refuseOnFalse) {
         change.edits.clear();
         m_journal.append(change);
         return {"refused", change.id, {}, reason, {}, change.candidates, {}};
+    }
+
+    if (!files.refused.isEmpty()) {
+        change.status = "refused";
+        change.reason = "\"" + *files.refused.begin() + "\" isn't a file Kin writes";
+        change.edits.clear();
+        m_journal.append(change);
+        return {"refused", change.id, {}, change.reason, {}, {}, {}};
     }
 
     // Save each changed file; if one fails, put back the ones already saved.
@@ -889,4 +916,163 @@ Result Writer::undo(const QString &changeId, int edit, const Actor &actor, bool 
         c.echo = "Undid: " + target->echo;
         return true;
     });
+}
+
+Result Writer::merge(const QString &keepWho, const QString &goneWho, const Actor &actor) {
+    const Record *r;
+    if (Result e = found(keepWho, &r); !r)
+        return e;
+    const QString keepId = r->id;
+    if (Result e = found(goneWho, &r); !r)
+        return e;
+    const QString goneId = r->id;
+    const Record *keep = m_vault.byId(keepId), *gone = m_vault.byId(goneId);
+    if (keepId == goneId)
+        return {"error", {}, {}, keep->name + " is already one record", {}, {}, {}};
+    if (keep->isOrg != gone->isOrg)
+        return {"error", {}, {}, "a person and an org can't be merged", {}, {}, {}};
+    Change change = start("merge", actor, {}, {{"keep", keepId}, {"gone", goneId}});
+    Result result = commit(change, [&](Change &c, Files &files, QString *reason) {
+        const Record *keep = m_vault.byId(keepId), *gone = m_vault.byId(goneId);
+        if (!keep || !gone) {
+            *reason = "one of the two is no longer in Kin";
+            return false;
+        }
+        PersonText *pk = files.open(keep->path, reason);
+        PersonText *pg = pk ? files.open(gone->path, reason) : nullptr;
+        if (!pg)
+            return false;
+        const QString goneText = pg->text();
+
+        // Gone's lines join keep's, each with its source; an id keep already
+        // uses gets a new one, and a fact keep already holds isn't repeated.
+        static const QRegularExpression idAtEnd("(?:^|\\s)\\^([A-Za-z0-9-]+)\\s*$");
+        QSet<QString> taken = pk->ids();
+        QSet<QString> keepFacts;
+        for (const Fact &f : pk->facts())
+            keepFacts << f.key.toLower() + '\n' + f.value;
+        QHash<QString, Fact> goneFacts;
+        for (const Fact &f : pg->facts())
+            goneFacts.insert(pg->lines()[f.line], f);
+        for (Section section : {Section::Next, Section::Facts, Section::Timeline}) {
+            for (QString line : pg->sectionLines(section)) {
+                if (section == Section::Facts && goneFacts.contains(line)) {
+                    const Fact &f = goneFacts[line];
+                    if (keepFacts.contains(f.key.toLower() + '\n' + f.value))
+                        continue;
+                }
+                if (const auto m = idAtEnd.match(line); m.hasMatch()) {
+                    if (taken.contains(m.captured(1)))
+                        line = line.left(m.capturedStart(1)) + newId("k-", taken);
+                    taken << idAtEnd.match(line).captured(1);
+                }
+                pk->insertLine(section, line);
+            }
+        }
+
+        const FrontMatter kf = pk->frontMatter(), gf = pg->frontMatter();
+        auto join = [](QStringList list, const QStringList &more, const QString &except = {}) {
+            for (const QString &item : more) {
+                const bool known = item.compare(except, Qt::CaseInsensitive) == 0
+                                   || std::any_of(list.begin(), list.end(), [&](const QString &x) { return x.compare(item, Qt::CaseInsensitive) == 0; });
+                if (!known && !item.trimmed().isEmpty())
+                    list << item;
+            }
+            return list;
+        };
+        const QStringList aliases = join(kf.list("aliases"), QStringList{gone->name} + gone->aliases, keep->name);
+        if (aliases != kf.list("aliases"))
+            pk->setListKey("aliases", aliases);
+        for (const char *key : {"emails", "phones"}) {
+            const QStringList joined = join(kf.list(key), gf.list(key));
+            if (joined != kf.list(key))
+                pk->setListKey(key, joined);
+        }
+        for (const char *key : {"kind", "org", "rhythm", "how_we_met"}) {
+            if (kf.scalar(key).trimmed().isEmpty() && !gf.scalar(key).trimmed().isEmpty())
+                pk->setKey(key, gf.scalar(key).trimmed());
+        }
+        QStringList distinct = join(kf.list("distinct_from"), gf.list("distinct_from"));
+        distinct.removeAll(goneId);
+        distinct.removeAll(keepId);
+        if (distinct != kf.list("distinct_from"))
+            pk->setListKey("distinct_from", distinct);
+        const QString notes = pg->notes().trimmed();
+        if (!notes.isEmpty())
+            pk->appendToNotes(QStringList{"From " + gone->name + ":"} + notes.split('\n'));
+
+        // Links to gone, and ids that name gone, now point at keep.
+        const QString goneSlug = QFileInfo(gone->path).completeBaseName(), keepSlug = QFileInfo(keep->path).completeBaseName();
+        const QRegularExpression link("\\[\\[((?:people/|orgs/)?)" + QRegularExpression::escape(goneSlug) + "(?:\\.md)?(\\|[^\\]]*)?\\]\\]");
+        for (const Record &other : m_vault.records()) {
+            if (other.id == goneId)
+                continue;
+            QFile file(m_folder + '/' + other.path);
+            if (other.id != keepId && (!file.open(QIODevice::ReadOnly) || !QString::fromUtf8(file.readAll()).contains(QRegularExpression(
+                    QRegularExpression::escape(goneSlug) + "|" + QRegularExpression::escape(goneId)))))
+                continue;
+            PersonText *p = files.open(other.path, reason);
+            if (!p)
+                return false;
+            const QString text = p->text();
+            QString linked = text;
+            linked.replace(link, "[[\\1" + keepSlug + "\\2]]");
+            if (linked != text)
+                *p = PersonText(linked);
+            const FrontMatter fm = p->frontMatter();
+            if (fm.list("distinct_from").contains(goneId)) {
+                QStringList list = fm.list("distinct_from");
+                list.replaceInStrings(QRegularExpression("^" + QRegularExpression::escape(goneId) + "$"), keepId);
+                list.removeDuplicates();
+                list.removeAll(other.id);
+                p->setListKey("distinct_from", list);
+            }
+            if (fm.scalar("org") == goneId)
+                p->setKey("org", keepId);
+        }
+        for (auto it = files.texts.cbegin(); it != files.texts.cend(); ++it) {
+            if (it.key() != gone->path && it->text() != files.original.value(it.key())) {
+                const Record *owner = m_vault.byPath(it.key());
+                c.edits << Edit{it.key(), owner ? owner->id : QString(), "file", "merge", files.original.value(it.key()), it->text()};
+            }
+        }
+        files.remove(gone->path);
+        c.edits << Edit{gone->path, goneId, "file", "merge", goneText, {}};
+        c.echo = "Merged " + gone->name + " into " + keep->name;
+        return true;
+    });
+    if (result.status == "applied")
+        result.extra = {{"keep", keepId}, {"gone", goneId}};
+    return result;
+}
+
+Result Writer::forget(const QString &who, const Actor &actor, bool backups, QDate today) {
+    const Record *r;
+    if (Result e = found(who, &r); !r)
+        return e;
+    const QString id = r->id, name = r->name;
+    const QStringList names = QStringList{name, who} + r->aliases + r->emails + r->phones;
+    // The journal keeps only the id: no name, no text.
+    Result result = commit(start("forget", actor, {}, {{"subject", id}}), [&](Change &c, Files &files, QString *reason) {
+        const Record *now = m_vault.byId(id);
+        if (!now) {
+            *reason = "they are no longer in Kin";
+            return false;
+        }
+        if (!m_journal.scrub(id, names, reason))
+            return false;
+        files.remove(now->path);
+        c.echo = "Forgot a person";
+        return true;
+    });
+    if (result.status != "applied")
+        return result;
+    result.echo = "Forgot " + name + ".";
+    result.extra = {{"forgot", id}};
+    if (backups) {
+        const QDate until = today.addDays(30);
+        result.extra["backups_until"] = until.toString(Qt::ISODate);
+        result.echo += " " + name + " stays in the nightly backups until " + inWords(until) + ".";
+    }
+    return result;
 }

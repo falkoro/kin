@@ -499,3 +499,24 @@ void PersonText::appendToNotes(const QStringList &lines) {
         m_lines << "";
     m_lines << lines;
 }
+
+QStringList PersonText::sectionLines(Section section) const {
+    QStringList out;
+    const auto [heading, end] = range(section);
+    for (int i = heading + 1; heading >= 0 && i < end; ++i) {
+        if (!m_lines[i].trimmed().isEmpty())
+            out << m_lines[i];
+    }
+    return out;
+}
+
+QStringList PersonText::addMissingHeadings() {
+    QStringList added;
+    for (Section s : {Section::Next, Section::Facts, Section::Timeline, Section::Notes}) {
+        if (range(s).first < 0) {
+            ensureSection(s);
+            added << sectionName(s);
+        }
+    }
+    return added;
+}
