@@ -1,0 +1,507 @@
+#include "vault.h"
+
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QRegularExpression>
+#include <QStringDecoder>
+#include <algorithm>
+
+#include "dates.h"
+
+namespace {
+
+int editDistance(const QString &a, const QString &b) {
+    QVector<int> row(b.size() + 1);
+    for (int j = 0; j <= b.size(); ++j)
+        row[j] = j;
+    for (int i = 1; i <= a.size(); ++i) {
+        int diagonal = row[0];
+        row[0] = i;
+        for (int j = 1; j <= b.size(); ++j) {
+            const int above = row[j];
+            row[j] = std::min({row[j] + 1, row[j - 1] + 1, diagonal + (a[i - 1] == b[j - 1] ? 0 : 1)});
+            diagonal = above;
+        }
+    }
+    return row[b.size()];
+}
+
+// Close enough to be a typo: within 1 for words of 4+ letters, within 2 for 8+.
+bool near(const QString &a, const QString &b) {
+    const qsizetype shorter = std::min(a.size(), b.size());
+    if (shorter < 4)
+        return false;
+    return editDistance(a, b) <= (shorter >= 8 ? 2 : 1);
+}
+
+QString plainFold(const QString &text) {
+    QString out;
+    const QString decomposed = text.toLower().normalized(QString::NormalizationForm_KD);
+    for (const QChar c : decomposed) {
+        if (c.category() == QChar::Mark_NonSpacing)
+            continue;
+        switch (c.unicode()) {
+        case 0x0131: out += 'i'; break;    // ı
+        case 0x00F8: out += 'o'; break;    // ø
+        case 0x00E6: out += "ae"; break;   // æ
+        case 0x00DF: out += "ss"; break;   // ß
+        case 0x0142: out += 'l'; break;    // ł
+        case 0x0111: out += 'd'; break;    // đ
+        case 0x0153: out += "oe"; break;   // œ
+        case 0x00FE: out += "th"; break;   // þ
+        default: out += c;
+        }
+    }
+    return out;
+}
+
+bool isPhone(const QString &text) {
+    static const QRegularExpression re("^[+0-9 ()./-]{6,}$");
+    return re.match(text.trimmed()).hasMatch() && Vault::phoneDigits(text).size() >= 6;
+}
+
+bool samePhone(const QString &a, const QString &b) {
+    const QString x = Vault::phoneDigits(a), y = Vault::phoneDigits(b);
+    if (x.isEmpty() || y.isEmpty())
+        return false;
+    if (x == y)
+        return true;
+    const QString &shorter = x.size() < y.size() ? x : y;
+    const QString &longer = x.size() < y.size() ? y : x;
+    return shorter.size() >= 9 && longer.endsWith(shorter);
+}
+
+QStringList names(const Record &r) {
+    return QStringList({r.name}) + r.aliases;
+}
+
+} // namespace
+
+QStringList Vault::foldWords(const QString &text) {
+    static const QRegularExpression separators("[^\\p{L}\\p{N}]+");
+    return plainFold(text).split(separators, Qt::SkipEmptyParts);
+}
+
+QString Vault::fold(const QString &text) {
+    QStringList words = foldWords(text);
+    words.sort();
+    return words.join(' ');
+}
+
+QString Vault::slug(const QString &name) {
+    QStringList words;
+    for (const QString &word : foldWords(name)) {
+        QString ascii;
+        for (const QChar c : word) {
+            if (c.unicode() < 128)
+                ascii += c;
+        }
+        if (!ascii.isEmpty())
+            words << ascii;
+    }
+    return words.isEmpty() ? QString("someone") : words.join('-');
+}
+
+QString Vault::phoneDigits(const QString &phone) {
+    QString digits;
+    for (const QChar c : phone) {
+        if (c.isDigit())
+            digits += c;
+    }
+    while (digits.startsWith('0'))
+        digits.remove(0, 1);
+    return digits;
+}
+
+Vault::Vault(const QString &folder) : m_folder(folder) {}
+
+void Vault::refresh() {
+    bool changed = false;
+    QSet<QString> seen;
+    for (const QString &sub : {QString("people"), QString("orgs")}) {
+        QDirIterator it(m_folder + '/' + sub, {"*.md"}, QDir::Files | QDir::Hidden);
+        while (it.hasNext()) {
+            it.next();
+            const QFileInfo info = it.fileInfo();
+            const QString name = info.fileName();
+            if (name.startsWith('.'))
+                continue;
+            const QString path = sub + '/' + name;
+            seen << path;
+            auto cached = m_cache.find(path);
+            if (cached != m_cache.end() && cached->record.modified == info.lastModified() && cached->record.size == info.size())
+                continue;
+            changed = true;
+            Cached entry;
+            entry.record.path = path;
+            entry.record.modified = info.lastModified();
+            entry.record.size = info.size();
+            entry.record.isOrg = sub == "orgs";
+            auto problem = [&](const QString &message, int line = 0) { entry.problems << Problem{path, line, message}; };
+            if (name.contains(".sync-conflict-") || name.contains("conflicted copy") || name.contains("(conflict")) {
+                problem("a sync conflict copy, not loaded; merge it by hand and delete it");
+                m_cache.insert(path, entry);
+                continue;
+            }
+            QFile file(info.filePath());
+            if (!file.open(QIODevice::ReadOnly)) {
+                problem("can't be read: " + file.errorString());
+                m_cache.insert(path, entry);
+                continue;
+            }
+            const QByteArray bytes = file.readAll();
+            QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
+            const QString text = decoder(bytes);
+            if (bytes.trimmed().isEmpty())
+                problem("an empty file");
+            else if (bytes.contains('\0'))
+                problem("not a text file");
+            else if (decoder.hasError())
+                problem("not valid UTF-8");
+            if (!entry.problems.isEmpty()) {
+                m_cache.insert(path, entry);
+                continue;
+            }
+            const PersonText person(text);
+            const FrontMatter fm = person.frontMatter();
+            for (const QString &message : fm.problems) {
+                static const QRegularExpression lineNumber("^line (\\d+): (.*)$");
+                const auto m = lineNumber.match(message);
+                m.hasMatch() ? problem(m.captured(2), m.captured(1).toInt()) : problem(message);
+            }
+            Record &r = entry.record;
+            r.id = fm.scalar("id").trimmed();
+            if (!fm.present || r.id.isEmpty()) {
+                if (fm.present || fm.problems.isEmpty())
+                    problem("no id; kin lint --fix gives it one");
+                m_cache.insert(path, entry);
+                continue;
+            }
+            r.name = fm.scalar("name").trimmed();
+            if (r.name.isEmpty())
+                r.name = info.completeBaseName();
+            r.kind = fm.scalar("kind");
+            r.org = fm.scalar("org");
+            static const QRegularExpression link("^\\[\\[([^\\]|]+)(\\|[^\\]]*)?\\]\\]$");
+            if (const auto m = link.match(r.org); m.hasMatch())
+                r.org = m.captured(1);
+            r.howWeMet = fm.scalar("how_we_met");
+            r.rhythm = fm.scalar("rhythm");
+            r.aliases = fm.list("aliases");
+            r.emails = fm.list("emails") + fm.list("email");
+            r.phones = fm.list("phones") + fm.list("phone");
+            r.distinctFrom = fm.list("distinct_from");
+            r.pausedUntil = QDate::fromString(fm.scalar("rhythm_paused_until"), Qt::ISODate);
+            r.next = person.next();
+            r.facts = person.facts();
+            r.timeline = person.timeline();
+            r.notes = person.notes();
+            if (!r.rhythm.isEmpty() && !rhythmValid(r.rhythm))
+                problem("rhythm \"" + r.rhythm + "\" can't be read (try 3w, 1m or monthly)", fm.spans.value("rhythm").first + 1);
+            entry.ok = true;
+            m_cache.insert(path, entry);
+        }
+    }
+    for (auto it = m_cache.begin(); it != m_cache.end();) {
+        if (!seen.contains(it.key())) {
+            it = m_cache.erase(it);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (changed || m_records.isEmpty())
+        rebuild();
+}
+
+void Vault::rebuild() {
+    QStringList paths = m_cache.keys();
+    paths.sort();
+    m_records.clear();
+    m_byId.clear();
+    m_duplicates.clear();
+    for (const QString &path : paths) {
+        const Cached &c = m_cache[path];
+        if (!c.ok)
+            continue;
+        if (m_byId.contains(c.record.id)) {
+            m_duplicates << Problem{path, 0, "the same id as " + m_records[m_byId[c.record.id]].path + " (" + c.record.id + "); not loaded"};
+            continue;
+        }
+        m_byId.insert(c.record.id, int(m_records.size()));
+        m_records << c.record;
+    }
+}
+
+const Record *Vault::byId(const QString &id) const {
+    const auto it = m_byId.find(id);
+    return it == m_byId.end() ? nullptr : &m_records[*it];
+}
+
+const Record *Vault::byPath(const QString &path) const {
+    for (const Record &r : m_records) {
+        if (r.path == path)
+            return &r;
+    }
+    return nullptr;
+}
+
+const Record *Vault::orgOf(const Record &record) const {
+    if (record.org.isEmpty())
+        return nullptr;
+    if (const Record *org = byId(record.org))
+        return org;
+    const QString folded = fold(record.org);
+    for (const Record &r : m_records) {
+        if (r.isOrg && (fold(r.name) == folded || r.path == "orgs/" + record.org + ".md" || r.path == "orgs/" + slug(record.org) + ".md"))
+            return &r;
+    }
+    return nullptr;
+}
+
+QVector<Problem> Vault::problems() const {
+    QVector<Problem> all;
+    QStringList paths = m_cache.keys();
+    paths.sort();
+    for (const QString &path : paths)
+        all << m_cache[path].problems;
+    return all + m_duplicates;
+}
+
+QVector<Candidate> Vault::matchNames(const QString &who, const QVector<const Record *> &pool, bool fuzzy) const {
+    QVector<Candidate> exact, prefix, near_;
+    const QString folded = fold(who);
+    const QStringList words = foldWords(who);
+    if (words.isEmpty())
+        return {};
+    for (const Record *r : pool) {
+        bool done = false;
+        for (const QString &n : names(*r)) {
+            if (fold(n) == folded) {
+                exact << Candidate{r, n == r->name ? "name" : "alias"};
+                done = true;
+                break;
+            }
+        }
+        if (done)
+            continue;
+        for (const QString &n : names(*r)) {
+            const QStringList theirs = foldWords(n);
+            const bool all = std::all_of(words.begin(), words.end(), [&](const QString &w) {
+                return std::any_of(theirs.begin(), theirs.end(), [&](const QString &t) { return t.startsWith(w); });
+            });
+            if (all) {
+                prefix << Candidate{r, "first name"};
+                done = true;
+                break;
+            }
+        }
+        if (done || !fuzzy)
+            continue;
+        for (const QString &n : names(*r)) {
+            const QStringList theirs = foldWords(n);
+            int fuzzyWords = 0;
+            const bool all = std::all_of(words.begin(), words.end(), [&](const QString &w) {
+                for (const QString &t : theirs) {
+                    if (t == w || t.startsWith(w))
+                        return true;
+                    if (near(t, w)) {
+                        ++fuzzyWords;
+                        return true;
+                    }
+                }
+                return false;
+            });
+            if (all && fuzzyWords > 0) {
+                near_ << Candidate{r, "similar"};
+                break;
+            }
+        }
+    }
+    if (!exact.isEmpty())
+        return exact;
+    if (!prefix.isEmpty())
+        return prefix;
+    return near_;
+}
+
+Resolution Vault::resolve(const QString &whoText, const QString &aboutId) const {
+    const QString who = whoText.trimmed();
+    Resolution res;
+    if (who.isEmpty())
+        return res;
+    if (const Record *r = byId(who)) {
+        res.kind = Resolution::Found, res.record = r, res.why = "id";
+        return res;
+    }
+    QVector<const Record *> all;
+    for (const Record &r : m_records)
+        all << &r;
+    auto finish = [&](const QVector<Candidate> &found, bool fuzzy) {
+        if (found.isEmpty())
+            return res;
+        if (found.size() == 1 && found[0].why != "similar" && !fuzzy) {
+            res.kind = Resolution::Found, res.record = found[0].record, res.why = found[0].why;
+            return res;
+        }
+        for (const Candidate &c : found) {
+            if (!aboutId.isEmpty() && c.record->id == aboutId && c.why != "similar") {
+                res.kind = Resolution::Found, res.record = c.record, res.why = c.why;
+                return res;
+            }
+        }
+        res.kind = Resolution::Unsure;
+        res.candidates = found;
+        return res;
+    };
+    if (who.contains('@')) {
+        QVector<Candidate> found;
+        for (const Record *r : all) {
+            for (const QString &e : r->emails) {
+                if (e.compare(who, Qt::CaseInsensitive) == 0) {
+                    found << Candidate{r, "email"};
+                    break;
+                }
+            }
+        }
+        return finish(found, false);
+    }
+    if (isPhone(who)) {
+        QVector<Candidate> found;
+        for (const Record *r : all) {
+            if (std::any_of(r->phones.begin(), r->phones.end(), [&](const QString &p) { return samePhone(p, who); }))
+                found << Candidate{r, "phone"};
+        }
+        return finish(found, false);
+    }
+    static const QRegularExpression fromOrg("^(.+?)\\s+(?:from|at|of|@)\\s+(.+)$", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression inParens("^(.+?)\\s*\\((.+)\\)$");
+    auto narrowed = fromOrg.match(who);
+    if (!narrowed.hasMatch())
+        narrowed = inParens.match(who);
+    if (narrowed.hasMatch()) {
+        QVector<const Record *> orgs;
+        for (const Record *r : all) {
+            if (r->isOrg)
+                orgs << r;
+        }
+        const QVector<Candidate> orgMatch = matchNames(narrowed.captured(2), orgs, false);
+        if (!orgMatch.isEmpty()) {
+            QVector<const Record *> pool;
+            for (const Record *r : all) {
+                const Record *org = r->isOrg ? nullptr : orgOf(*r);
+                if (org && std::any_of(orgMatch.begin(), orgMatch.end(), [&](const Candidate &c) { return c.record == org; }))
+                    pool << r;
+            }
+            const QVector<Candidate> found = matchNames(narrowed.captured(1), pool, true);
+            if (!found.isEmpty())
+                return finish(found, false);
+        }
+    }
+    const QVector<Candidate> found = matchNames(who, all, true);
+    if (!found.isEmpty() && found[0].why == "similar")
+        return finish(found, true);
+    return finish(found, false);
+}
+
+QVector<Candidate> Vault::similar(const QString &name, const QStringList &emails) const {
+    QVector<Candidate> out;
+    for (const Record &r : m_records) {
+        if (std::any_of(emails.begin(), emails.end(), [&](const QString &e) {
+                return std::any_of(r.emails.begin(), r.emails.end(), [&](const QString &x) { return x.compare(e, Qt::CaseInsensitive) == 0; });
+            })) {
+            out << Candidate{&r, "email"};
+        }
+    }
+    QVector<const Record *> pool;
+    for (const Record &r : m_records) {
+        if (!std::any_of(out.begin(), out.end(), [&](const Candidate &c) { return c.record == &r; }))
+            pool << &r;
+    }
+    const QStringList words = foldWords(name);
+    for (const Candidate &c : matchNames(name, pool, true)) {
+        // A first name alone ("Jan") is only similar to a new "Jan Smit" when the
+        // full name matches too, so check the other direction for prefix matches.
+        if (c.why == "first name" && foldWords(c.record->name).size() > words.size())
+            continue;
+        out << c;
+    }
+    return out;
+}
+
+QVector<Owed> Vault::owed(QDate today) const {
+    QVector<Owed> out;
+    for (const Record &r : m_records) {
+        for (const Task &t : r.next) {
+            if (t.state == ' ' && t.due.isValid() && t.due <= today)
+                out << Owed{&r, t, int(t.due.daysTo(today))};
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const Owed &a, const Owed &b) {
+        if (a.task.due != b.task.due)
+            return a.task.due < b.task.due;
+        return a.person->name.localeAwareCompare(b.person->name) < 0;
+    });
+    return out;
+}
+
+QVector<Quiet> Vault::quiet(QDate today, int limit) const {
+    QVector<Quiet> out;
+    for (const Record &r : m_records) {
+        if (r.isOrg || !rhythmValid(r.rhythm) || (r.pausedUntil.isValid() && r.pausedUntil > today) || r.timeline.isEmpty())
+            continue;
+        std::optional<Entry> last;
+        for (const Entry &e : r.timeline) {
+            if (isTwoWay(e.type) && e.date <= today && (!last || e.date > last->date))
+                last = e;
+        }
+        if (!last) {
+            for (const Entry &e : r.timeline) {
+                if (!last || e.date < last->date)
+                    last = e;
+            }
+        }
+        const QDate due = rhythmDue(r.rhythm, last->date);
+        const int past = int(due.daysTo(today));
+        if (past <= 0)
+            continue;
+        Quiet q{&r, *last, std::nullopt, int(last->date.daysTo(today)), past};
+        for (const Entry &e : r.timeline) {
+            if (e.type == "mail in" && e.date > last->date && (!q.newerMail || e.date > q.newerMail->date))
+                q.newerMail = e;
+        }
+        out << q;
+    }
+    std::sort(out.begin(), out.end(), [](const Quiet &a, const Quiet &b) {
+        if (a.daysPast != b.daysPast)
+            return a.daysPast > b.daysPast;
+        return a.person->name.localeAwareCompare(b.person->name) < 0;
+    });
+    if (limit >= 0 && out.size() > limit)
+        out.resize(limit);
+    return out;
+}
+
+QVector<Hit> Vault::search(const QString &text, int limit) const {
+    QVector<Hit> out;
+    const QString needle = plainFold(text.trimmed());
+    if (needle.isEmpty())
+        return out;
+    for (const Record &r : m_records) {
+        QStringList lines = names(r) + r.emails;
+        for (const Task &t : r.next) lines << t.text;
+        for (const Fact &f : r.facts) lines << f.key + ": " + f.value;
+        for (const Entry &e : r.timeline) lines << e.text;
+        lines << r.notes.split('\n');
+        for (const QString &line : lines) {
+            if (plainFold(line).contains(needle)) {
+                out << Hit{&r, line};
+                if (out.size() >= limit)
+                    return out;
+                break;
+            }
+        }
+    }
+    return out;
+}

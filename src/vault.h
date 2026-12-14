@@ -1,0 +1,72 @@
+#pragma once
+
+#include <QDateTime>
+#include <QHash>
+#include <QVector>
+#include <optional>
+
+#include "personfile.h"
+
+struct Record {   // a person or an org
+    QString path, id, name, kind, org, howWeMet, rhythm;   // path relative to the folder: "people/sanne-bakker.md"
+    QStringList aliases, emails, phones, distinctFrom;
+    QDate pausedUntil;
+    bool isOrg = false;
+    QVector<Task> next;
+    QVector<Fact> facts;
+    QVector<Entry> timeline;
+    QString notes;
+    QDateTime modified;
+    qint64 size = 0;
+};
+
+struct Problem { QString file; int line = 0; QString message; };
+struct Candidate { const Record *record = nullptr; QString why; };   // id, email, phone, name, alias, first name, similar
+struct Resolution {
+    enum Kind { Found, Unsure, None } kind = None;
+    const Record *record = nullptr;
+    QString why;
+    QVector<Candidate> candidates;
+};
+struct Owed  { const Record *person = nullptr; Task task; int lateDays = 0; };   // 0 = due today
+struct Quiet { const Record *person = nullptr; Entry last; std::optional<Entry> newerMail; int daysSince = 0, daysPast = 0; };
+struct Hit   { const Record *record = nullptr; QString line; };
+
+// The folder in memory. There is no index file: the folder is read at start,
+// and each refresh() re-reads only the files whose time or size changed, which
+// costs about a stat per file, so callers refresh before every request.
+class Vault {
+public:
+    explicit Vault(const QString &folder);
+    QString folder() const { return m_folder; }
+    void refresh();   // people/*.md and orgs/*.md; skips dotfiles and backups; reports conflict copies
+    const QVector<Record> &records() const { return m_records; }   // pointers stay valid until the next refresh()
+    const Record *byId(const QString &id) const;
+    const Record *byPath(const QString &path) const;
+    const Record *orgOf(const Record &record) const;
+    QVector<Problem> problems() const;
+
+    Resolution resolve(const QString &who, const QString &aboutId = {}) const;
+    QVector<Candidate> similar(const QString &name, const QStringList &emails = {}) const;
+    QVector<Owed> owed(QDate today) const;   // open, due on or before today, oldest first
+    QVector<Quiet> quiet(QDate today, int limit = 5) const;
+    QVector<Hit> search(const QString &text, int limit = 20) const;
+
+    // Lower case, accents off, ı→i ø→o æ→ae ß→ss ł→l đ→d, punctuation gone, words
+    // sorted: "Ferreira Tomás" and "Tomás Ferreira" fold the same.
+    static QString fold(const QString &text);
+    static QStringList foldWords(const QString &text);   // the same, unsorted
+    static QString slug(const QString &name);           // "sanne-bakker"
+    static QString phoneDigits(const QString &phone);
+
+private:
+    struct Cached { Record record; QVector<Problem> problems; bool ok = false; };
+    void rebuild();
+    QVector<Candidate> matchNames(const QString &who, const QVector<const Record *> &pool, bool fuzzy) const;
+
+    QString m_folder;
+    QHash<QString, Cached> m_cache;   // by path
+    QVector<Record> m_records;
+    QHash<QString, int> m_byId;
+    QVector<Problem> m_duplicates;
+};

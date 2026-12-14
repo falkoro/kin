@@ -53,6 +53,7 @@ if(BUILD_TESTING)
   # The core without a window: files, writes, undo, the server's parts.
   add_executable(core_tests tests/core_tests.cpp)
   target_link_libraries(core_tests PRIVATE kin_core Qt6::Test)
+  target_compile_definitions(core_tests PRIVATE KIN_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
   add_test(NAME core_tests COMMAND core_tests)
 
   if(KIN_WINDOW)
