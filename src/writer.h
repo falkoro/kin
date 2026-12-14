@@ -53,6 +53,11 @@ public:
     Result stageImport(const QVector<Card> &cards, const QString &file, const Actor &);
     Result addAllNew(const Actor &);   // every waiting card that matched no one becomes a new person
 
+    // The operator's import from another system, as items (see importRecords
+    // in writer.cpp): written at once as one change, so one undo takes it back.
+    // Each item keeps its ref, so running it again adds only what is new.
+    Result importRecords(const QVector<QJsonObject> &items, const QString &title, const QString &file, const Actor &, QDate today);
+
     // edit -1 = the whole change; change "" = the latest applied change that isn't undone.
     Result undo(const QString &change, int edit, const Actor &, bool restoreAnyway = false);
 

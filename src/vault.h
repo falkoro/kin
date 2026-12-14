@@ -9,6 +9,7 @@
 
 struct Record {   // a person or an org
     QString path, id, name, kind, org, howWeMet, rhythm;   // path relative to the folder: "people/sanne-bakker.md"
+    QString importRef;   // the id it had in the system it was imported from: "crm:person:42"
     QStringList aliases, emails, phones, distinctFrom;
     QDate pausedUntil;
     bool isOrg = false;

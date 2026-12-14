@@ -47,6 +47,9 @@ const char *usage =
     "  kin new <name> [--kind K] [--org O] [--email E] [--yes]\n"
     "  kin choose <pending> <person|new|drop>\n"
     "  kin import vcard <file.vcf>         each card waits in To review as a choice\n"
+    "  kin import records <file.jsonl> [--title <text>]\n"
+    "                                      another system's people, orgs and notes, written at once\n"
+    "                                      as one change; on this computer's folder only\n"
     "  kin add-new                         every imported card that matched no one becomes a person\n"
     "  kin seen                            mark To review as read\n"
     "  kin undo [change] [--edit N] [--restore-anyway]\n"
@@ -396,14 +399,52 @@ int tellCommand(Dispatch &dispatch, const QStringList &args) {
     }
 }
 
+// Another system's records, as JSON Lines (see Writer::importRecords). They
+// are written straight into the folder, not sent to a server: an import this
+// size outgrows a request, and it is the operator's own, not an agent's.
+int importRecords(Dispatch &dispatch, QStringList rest, bool json) {
+    QString title;
+    if (const qsizetype t = rest.indexOf("--title"); t >= 0 && t + 1 < rest.size()) {
+        title = rest[t + 1];
+        rest.remove(t, 2);
+    }
+    if (rest.size() != 1)
+        return fail("kin import records takes <file.jsonl> [--title <text>]");
+    if (dispatch.remote())
+        return fail("kin import records writes Kin's folder itself; run it where the folder is, with no server set");
+    QFile file(rest[0]);
+    if (!file.open(QIODevice::ReadOnly))
+        return fail("can't read " + rest[0] + ": " + file.errorString());
+    QVector<QJsonObject> items;
+    for (int n = 1; !file.atEnd(); ++n) {
+        const QByteArray line = file.readLine().trimmed();
+        if (line.isEmpty())
+            continue;
+        QJsonParseError error;
+        const QJsonDocument doc = QJsonDocument::fromJson(line, &error);
+        if (!doc.isObject())
+            return fail(QString("line %1 of %2 isn't a JSON object").arg(n).arg(rest[0]));
+        items << doc.object();
+    }
+    const QString name = QFileInfo(rest[0]).fileName();
+    Writer writer(dispatch.where(), hostName(), dispatch.lockDirectory());
+    const Result r = writer.importRecords(items, title.isEmpty() ? "Imported from " + name : title, name, dispatch.actor(), today());
+    if (r.status == "error")
+        return fail(r.reason);
+    out(printed(r.toJson(), json, (r.echo.isEmpty() ? r.reason : r.echo) + "\n"));
+    return r.ok() ? 0 : 1;
+}
+
 // The file is read here, on the client: only the cards go to Kin, so a
 // server never opens a file.
 int importCommand(Dispatch &dispatch, const QStringList &args) {
     const bool json = args.contains("--json");
     QStringList rest = args;
     rest.removeAll("--json");
+    if (rest.value(0) == "records")
+        return importRecords(dispatch, rest.mid(1), json);
     if (rest.size() != 2 || rest[0] != "vcard")
-        return fail("kin import takes vcard <file.vcf>");
+        return fail("kin import takes vcard <file.vcf> or records <file.jsonl>");
     QFile file(rest[1]);
     if (!file.open(QIODevice::ReadOnly))
         return fail("can't read " + rest[1] + ": " + file.errorString());

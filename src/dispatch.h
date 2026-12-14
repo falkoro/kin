@@ -19,6 +19,7 @@ public:
     const ClientSettings &settings() const { return m_settings; }
     Actor actor() const { return m_actor; }
     QString token() const { return m_token; }
+    QString lockDirectory() const { return m_lockDirectory; }
     void setActor(const Actor &actor) { m_actor = actor; }
 
     CommandResult call(const QString &name, const QJsonObject &args, int timeoutMs = 10000);

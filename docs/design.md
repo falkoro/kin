@@ -173,6 +173,23 @@ name (`FN`, or `N` put together), emails, phones and organisation.
   contacts.vcf", a card at a time; Enter moves to the next card.
 - Each choice is its own change, so it can be undone like any other.
 
+### From another system
+
+`kin import records <file.jsonl> --title "Imported from …"` moves people, orgs
+and dated entries over from another system, one JSON object per line. The
+format is described above `Writer::importRecords` in `src/writer.cpp`.
+
+- It is written at once, not staged: the file is the operator's own, so
+  there is nothing to choose. It runs on the folder itself, never through a
+  server.
+- It is one change, with source kind `import` and the title, so
+  `kin undo <change>` takes the whole import back.
+- Each item keeps its id from the other system as a ref, in `import_ref` and
+  in each line's marker, so running it again adds only what is new. Nothing is
+  matched by name: two people with one name stay two people.
+- An entry's text may run to 4000 characters, since notes from elsewhere are
+  often longer than a line Kin writes itself.
+
 ## Commands
 
 The CLI is the API. Every command takes `--json`. The rule for exit codes:

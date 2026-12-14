@@ -192,6 +192,7 @@ void Vault::refresh() {
             r.emails = fm.list("emails") + fm.list("email");
             r.phones = fm.list("phones") + fm.list("phone");
             r.distinctFrom = fm.list("distinct_from");
+            r.importRef = fm.scalar("import_ref").trimmed();
             r.pausedUntil = QDate::fromString(fm.scalar("rhythm_paused_until"), Qt::ISODate);
             r.next = person.next();
             r.facts = person.facts();

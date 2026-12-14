@@ -47,7 +47,7 @@ public:
     Section sectionAt(int line) const;
 
     Edit addTask(QDate due, const QString &text, const QString &via);
-    Edit addEntry(QDate date, const QString &type, const QString &text, const QString &via);
+    Edit addEntry(QDate date, const QString &type, const QString &text, const QString &via, int limit = 500);
     Edit setFact(const QString &key, const QString &value, const QString &via, QDate today);   // before == after when unchanged
     Edit setState(int line, QChar state);   // a hand line gets its ^id first
     Edit setDue(int line, QDate due);
@@ -77,6 +77,6 @@ private:
 
 QString viaText(const Source &, const QDateTime &at);   // "said 2026-12-14 09:12", "email <id>", "typed 2026-12-14 08:58"
 Via parseVia(const QString &text);
-QString cleanText(const QString &text);                 // one line; Kin's markers removed; trimmed; at most 500 characters
+QString cleanText(const QString &text, int limit = 500); // one line; Kin's markers removed; trimmed; at most `limit` characters
 QString newId(const QString &prefix, const QSet<QString> &taken);   // prefix + 4 of [a-z0-9], e.g. "k-7f3q"
 QString sectionName(Section section);

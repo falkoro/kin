@@ -98,7 +98,7 @@ Via parseVia(const QString &text) {
     return space < 0 ? Via{t, {}} : Via{t.left(space), t.mid(space + 1).trimmed()};
 }
 
-QString cleanText(const QString &text) {
+QString cleanText(const QString &text, int limit) {
     static const QRegularExpression breaks("[\\r\\n\\t\\x{2028}\\x{2029}\\x{85}]+");
     static const QRegularExpression via("\\[via::[^\\]]*\\]?", QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression spaces("\\s{2,}");
@@ -111,8 +111,8 @@ QString cleanText(const QString &text) {
     for (auto m = idTail().match(t); m.hasMatch(); m = idTail().match(t))
         t = t.left(m.capturedStart()).trimmed();
     t.replace(spaces, " ");
-    if (t.size() > 500)
-        t = t.left(500).trimmed();
+    if (t.size() > limit)
+        t = t.left(limit).trimmed();
     return t;
 }
 
@@ -377,9 +377,9 @@ Edit PersonText::addTask(QDate due, const QString &text, const QString &via) {
     return {{}, {}, id, "followup", {}, line};
 }
 
-Edit PersonText::addEntry(QDate date, const QString &type, const QString &text, const QString &via) {
+Edit PersonText::addEntry(QDate date, const QString &type, const QString &text, const QString &via, int limit) {
     const QString id = freshId();
-    const QString clean = cleanText(text);
+    const QString clean = cleanText(text, limit);
     const QString body = "- " + date.toString(Qt::ISODate) + ' ' + type + (clean.isEmpty() ? QString() : ": " + clean);
     const QString line = withTail(body, via, id);
     insertLine(Section::Timeline, line);

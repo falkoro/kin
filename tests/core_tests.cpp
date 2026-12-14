@@ -1747,6 +1747,94 @@ private slots:
         QCOMPARE(problems.last(), QString("there is no vCard in the file"));
     }
 
+    // Another system's records: written at once, as one change one undo takes back.
+    void importRecordsIsOneChange() {
+        Board b;
+        const QStringList before = b.peopleFiles();
+        const QString longNote = QString("Line one of a long note. ").repeated(60).trimmed();   // 1,500 characters
+        const QVector<QJsonObject> items{
+            {{"item", "entry"}, {"ref", "crm:note:1"}, {"on", QJsonArray{"crm:person:1", "crm:company:1"}}, {"date", "2026-11-03"}, {"text", longNote}},
+            {{"item", "person"}, {"ref", "crm:person:1"}, {"name", "Priya Raman"}, {"org", "crm:company:1"},
+             {"emails", QJsonArray{"priya@fjord.example"}}, {"facts", QJsonObject{{"Job title", "Designer"}}}},
+            {{"item", "person"}, {"ref", "crm:person:2"}, {"name", "Priya Raman"}, {"org", "crm:company:1"}},
+            {{"item", "org"}, {"ref", "crm:company:1"}, {"name", "Acme"}, {"facts", QJsonObject{{"Website", "https://acme-two.example"}}}},
+            {{"item", "entry"}, {"ref", "crm:opportunity:1"}, {"on", QJsonArray{"crm:company:1"}}, {"date", "2026-10-01"},
+             {"text", "Opportunity: 40 seats. Stage: new."}},
+        };
+        const Result r = b.w().importRecords(items, "Imported from CRM", "crm.jsonl", Actor{}, kToday);
+        QCOMPARE(r.status, QString("applied"));
+        QCOMPARE(r.echo, QString("Imported from CRM: 2 people, 1 orgs, 3 entries"));
+        // Two people with one name stay two; the org is new, not the Acme already here.
+        QStringList want = QStringList(before) << "priya-raman.md" << "priya-raman-2.md";
+        want.sort();
+        QCOMPARE(b.peopleFiles(), want);
+        b.w().vault().refresh();
+        QString orgId, orgPath;
+        for (const Record &x : b.w().vault().records()) {
+            if (x.importRef == "crm:company:1")
+                std::tie(orgId, orgPath) = std::pair(x.id, x.path);
+        }
+        QVERIFY(!orgId.isEmpty() && orgId != "o-acme");
+        const QString priya = b.read("people/priya-raman.md"), org = b.read(orgPath);
+        QVERIFY2(priya.contains("org: " + orgId + "\n") && priya.contains("import_ref: crm:person:1\n") && priya.contains("  - priya@fjord.example\n"), qPrintable(priya));
+        QVERIFY2(priya.contains("- Job title: Designer [via:: import crm:person:1] ^k-"), qPrintable(priya));
+        QVERIFY2(priya.contains("- 2026-11-03 note: " + longNote + " [via:: import crm:note:1] ^k-"), qPrintable(priya));
+        QVERIFY2(org.indexOf("2026-11-03 note") < org.indexOf("2026-10-01 note: Opportunity"), qPrintable(org));
+        QVERIFY2(org.contains("- Website: https://acme-two.example [via:: import crm:company:1]"), qPrintable(org));
+        const Change change = *b.w().journal().find(r.change);
+        QCOMPARE(change.op, QString("import_records"));
+        QCOMPARE(change.source.kind, QString("import"));
+        QCOMPARE(change.source.title, QString("Imported from CRM"));
+        QCOMPARE(change.edits.size(), 3);
+        QCOMPARE(b.w().vault().resolve("Priya Raman").kind, Resolution::Unsure);
+
+        // Again: nothing new, nothing written or journaled.
+        const int lines = b.journalLines().size();
+        const Result again = b.w().importRecords(items, "Imported from CRM", "crm.jsonl", Actor{}, kToday);
+        QCOMPARE(again.status, QString("already_recorded"));
+        QCOMPARE(again.echo, QString("Nothing new: everything in crm.jsonl is in Kin already"));
+        QCOMPARE(b.journalLines().size(), lines);
+
+        // A later note on someone imported before lands on their file.
+        const Result more = b.w().importRecords({{{"item", "entry"}, {"ref", "crm:note:2"}, {"on", QJsonArray{"crm:person:2", "crm:person:1"}},
+                                                  {"type", "call"}, {"date", "2026-12-01"}, {"text", "Called back."}}},
+                                                "Imported from CRM", "crm.jsonl", Actor{}, kToday);
+        QCOMPARE(more.status, QString("applied"));
+        QCOMPARE(more.extra["entries"].toInt(), 2);
+        QVERIFY(b.read("people/priya-raman-2.md").contains("- 2026-12-01 call: Called back. [via:: import crm:note:2]"));
+
+        // Undo, newest first, leaves the folder as it was.
+        QCOMPARE(b.w().undo(more.change, -1, Actor{}).status, QString("applied"));
+        QCOMPARE(b.w().undo(r.change, -1, Actor{}).status, QString("applied"));
+        QCOMPARE(b.peopleFiles(), before);
+        QVERIFY(!QFile::exists(b.dir.path() + '/' + orgPath));
+    }
+
+    // A bad item stops the whole import before anything is written.
+    void importRecordsChecksEveryItem() {
+        Board b;
+        const QStringList before = b.peopleFiles();
+        const int lines = b.journalLines().size();
+        auto reason = [&](const QVector<QJsonObject> &items) {
+            const Result r = b.w().importRecords(items, "t", "x.jsonl", Actor{}, kToday);
+            return r.status + ": " + r.reason;
+        };
+        const QJsonObject mehmet{{"item", "person"}, {"ref", "a"}, {"name", "Mehmet Yilmaz"}};
+        QCOMPARE(reason({mehmet, {{"item", "person"}, {"ref", "b"}, {"name", "Olu Adeyemi"}, {"org", "nowhere"}}}),
+                 QString("error: item 2: no org has the ref \"nowhere\""));
+        QCOMPARE(reason({mehmet, mehmet}), QString("error: item 2: the ref \"a\" comes twice"));
+        QCOMPARE(reason({mehmet, {{"item", "deal"}, {"ref", "d"}}}), QString("error: item 2: \"deal\" isn't org, person or entry"));
+        QCOMPARE(reason({{{"item", "person"}, {"ref", "a"}, {"name", " "}}}), QString("error: item 1: it has no name"));
+        QCOMPARE(reason({mehmet, {{"item", "entry"}, {"ref", "e"}, {"on", QJsonArray{"a"}}, {"date", "2026-13-01"}}}),
+                 QString("error: item 2: \"2026-13-01\" isn't a date (YYYY-MM-DD)"));
+        QCOMPARE(reason({mehmet, {{"item", "entry"}, {"ref", "e"}, {"on", QJsonArray{"z"}}, {"date", "2026-12-01"}}}),
+                 QString("error: item 2: no person or org has the ref \"z\""));
+        QCOMPARE(reason({{{"item", "person"}, {"ref", "a"}, {"name", "Mehmet Yilmaz"}, {"facts", QJsonObject{{"Note: x", "y"}}}}}),
+                 QString("error: item 1: \"Note: x\" isn't a fact name"));
+        QCOMPARE(b.peopleFiles(), before);
+        QCOMPARE(b.journalLines().size(), lines);
+    }
+
     void stagedNeverApplied() {
         Board b;
         const QStringList before = b.peopleFiles();

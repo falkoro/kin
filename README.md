@@ -334,6 +334,7 @@ waiting for you, with its JSON on stdout. `kin --help` lists the arguments.
 | `kin seen` | Mark To review as read |
 | `kin import vcard <file.vcf>` | Stage a contacts file; nothing is written until you choose |
 | `kin add-new` | Add every imported card that matched no one |
+| `kin import records <file.jsonl>` | Move another system's people, orgs and notes in, at once, as one change |
 | `kin undo [change] [--edit N] [--restore-anyway]` | Undo a change, the last one by default |
 | `kin merge <keep> <gone>` | Join two people into one |
 | `kin forget <person> --yes` | Delete a person and their text in the journal; can't be undone (nightly backups keep them up to 30 more days) |

@@ -314,6 +314,8 @@ QString Writer::newPersonText(const QJsonObject &fields, const QString &id, QStr
         for (const QString &d : distinct)
             lines << "  - " + d;
     }
+    if (const QString ref = cleanText(fields["import_ref"].toString()); !ref.isEmpty())
+        lines << "import_ref: " + yamlValue(ref);
     lines << "---" << "" << "## Next" << "" << "## Facts" << "" << "## Timeline" << "" << "## Notes" << "";
     return lines.join('\n');
 }
@@ -913,6 +915,159 @@ Result Writer::addAllNew(const Actor &actor) {
     }
     Result r{"applied", {}, QString("Added %1 new %2").arg(added).arg(added == 1 ? "person" : "people"), problems.join("; "), {}, {}, {}};
     r.extra = QJsonObject{{"added", added}};
+    return r;
+}
+
+// Items, one JSON object each:
+//   {"item": "org", "ref": "crm:company:1", "name": "Acme", "facts": {"Website": "acme.example"}}
+//   {"item": "person", "ref": "crm:person:7", "name": "Sanne Bakker", "org": "crm:company:1",
+//    "emails": […], "phones": […], "facts": {"Job title": "CTO"}}
+//   {"item": "entry", "ref": "crm:note:3", "on": ["crm:person:7", "crm:company:1"],
+//    "type": "note", "date": "2026-11-02", "text": "…"}
+// A ref names the item in the system it came from. People and orgs keep it as
+// import_ref, and each line carries it in its [via:: import …] marker, so a
+// second run skips what is there and adds the rest. Nothing is matched by name:
+// two people with one name stay two people. Entry text may run to 4000
+// characters, since a note from another system is often longer than a line
+// Kin writes itself.
+Result Writer::importRecords(const QVector<QJsonObject> &items, const QString &title, const QString &file, const Actor &actor, QDate today) {
+    if (items.isEmpty())
+        return {"error", {}, {}, "there is nothing to import", {}, {}, {}};
+    const QDateTime now = QDateTime::currentDateTime();
+    const Source source{"import", {}, file, title, now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODate)};
+    Change change = start("import_records", actor, source, {{"file", file}, {"items", int(items.size())}});
+    int people = 0, orgs = 0, entries = 0, kept = 0;
+    Result r = commit(change, [&](Change &c, Files &files, QString *reason) {
+        auto bad = [&](int i, const QString &why) {
+            *reason = QString("item %1: %2").arg(i + 1).arg(why);
+            return false;
+        };
+        auto via = [&](const QString &ref) { return viaText(Source{"import", {}, ref, {}, {}}, now); };
+        QHash<QString, const Record *> known;
+        for (const Record &record : m_vault.records()) {
+            if (!record.importRef.isEmpty())
+                known.insert(record.importRef, &record);
+        }
+        QSet<QString> taken = takenIds(m_vault), entryRefs;
+        struct Made { QString ref, path, id; PersonText text; };
+        QVector<Made> made;
+        QHash<QString, qsizetype> madeAt;   // by ref
+        QHash<QString, int> nextFree;       // by folder and slug, so a common name costs no search
+        QSet<QString> issued;
+        auto freeIn = [&](const QString &sub, const QString &slug) {
+            int &n = nextFree[sub + '/' + slug];   // 0 tries the bare name first
+            QString path;
+            do {
+                path = sub + '/' + slug + (n ? '-' + QString::number(n) : QString()) + ".md";
+                n = n ? n + 1 : 2;
+            } while (issued.contains(path) || files.exists(path));
+            issued << path;
+            return path;
+        };
+        // Orgs first and people second, so the order of the items doesn't matter.
+        for (const QString &kind : {QString("org"), QString("person"), QString("entry")}) {
+            for (int i = 0; i < items.size(); ++i) {
+                const QJsonObject &o = items[i];
+                const QString item = o["item"].toString(), ref = o["ref"].toString().trimmed();
+                if (item != "org" && item != "person" && item != "entry")
+                    return bad(i, "\"" + item + "\" isn't org, person or entry");
+                if (item != kind)
+                    continue;
+                if (ref.isEmpty())
+                    return bad(i, "it has no ref");
+                if (kind == "entry") {
+                    if (entryRefs.contains(ref))
+                        return bad(i, "the ref \"" + ref + "\" comes twice");
+                    entryRefs << ref;
+                    const QDate date = QDate::fromString(o["date"].toString(), Qt::ISODate);
+                    const QString type = o["type"].toString().isEmpty() ? QString("note") : o["type"].toString();
+                    const QJsonArray on = o["on"].toArray();
+                    if (!date.isValid())
+                        return bad(i, "\"" + o["date"].toString() + "\" isn't a date (YYYY-MM-DD)");
+                    if (!entryTypes().contains(type))
+                        return bad(i, "\"" + type + "\" isn't a timeline type");
+                    if (on.isEmpty())
+                        return bad(i, "it is on no one");
+                    const QString line = via(ref), detail = parseVia(line).detail;
+                    for (const QJsonValue &target : on) {
+                        const QString t = target.toString();
+                        if (madeAt.contains(t)) {
+                            made[madeAt[t]].text.addEntry(date, type, o["text"].toString(), line, 4000);
+                        } else if (const Record *record = known.value(t)) {
+                            const bool there = std::any_of(record->timeline.begin(), record->timeline.end(),
+                                                           [&](const Entry &e) { return e.via.kind == "import" && e.via.detail == detail; });
+                            if (there) {
+                                ++kept;
+                                continue;
+                            }
+                            PersonText *p = files.open(record->path, reason);
+                            if (!p)
+                                return false;
+                            c.edits << at(p->addEntry(date, type, o["text"].toString(), line, 4000), record->path, record->id);
+                        } else {
+                            return bad(i, "no person or org has the ref \"" + t + "\"");
+                        }
+                        ++entries;
+                    }
+                    continue;
+                }
+                const QString name = cleanText(o["name"].toString());
+                if (name.isEmpty())
+                    return bad(i, "it has no name");
+                if (madeAt.contains(ref))
+                    return bad(i, "the ref \"" + ref + "\" comes twice");
+                if (known.contains(ref)) {
+                    ++kept;
+                    continue;
+                }
+                QString orgId;
+                if (const QString org = o["org"].toString().trimmed(); kind == "person" && !org.isEmpty()) {
+                    if (madeAt.contains(org) && made[madeAt[org]].id.startsWith("o-"))
+                        orgId = made[madeAt[org]].id;
+                    else if (const Record *known_org = known.value(org); known_org && known_org->isOrg)
+                        orgId = known_org->id;
+                    else
+                        return bad(i, "no org has the ref \"" + org + "\"");
+                }
+                const QString slug = Vault::slug(name);
+                QString id = kind == "org" ? "o-" + slug : newId("p-", taken);
+                for (int n = 2; kind == "org" && taken.contains(id); ++n)
+                    id = "o-" + slug + '-' + QString::number(n);
+                taken << id;
+                QJsonObject fields{{"name", name}, {"import_ref", ref}};
+                for (const char *key : {"emails", "phones"})
+                    fields[key] = o[key];
+                PersonText text(newPersonText(fields, id, orgId));
+                const QJsonObject facts = o["facts"].toObject();
+                for (auto f = facts.begin(); f != facts.end(); ++f) {
+                    if (const QString problem = factNameProblem(cleanText(f.key())); !problem.isEmpty())
+                        return bad(i, problem);
+                    if (!cleanText(f->toString()).isEmpty())
+                        text.setFact(f.key(), f->toString(), via(ref), today);
+                }
+                madeAt.insert(ref, made.size());
+                made << Made{ref, freeIn(kind == "org" ? "orgs" : "people", slug), id, text};
+                ++(kind == "org" ? orgs : people);
+            }
+        }
+        for (const Made &m : std::as_const(made)) {
+            const QString text = m.text.text();
+            files.create(m.path, text);
+            c.edits << Edit{m.path, m.id, "file", "file", {}, text};
+        }
+        if (c.edits.isEmpty()) {
+            c.status = "already_recorded";
+            *reason = "Nothing new: everything in " + file + " is in Kin already";
+            return false;
+        }
+        c.echo = QString("%1: %2 people, %3 orgs, %4 entries").arg(title).arg(people).arg(orgs).arg(entries);
+        if (kept)
+            c.echo += QString(" (%1 already in Kin)").arg(kept);
+        return true;
+    }, false);
+    if (r.status == "already_recorded")
+        std::swap(r.echo, r.reason);
+    r.extra = QJsonObject{{"people", people}, {"orgs", orgs}, {"entries", entries}, {"kept", kept}};
     return r;
 }
 
