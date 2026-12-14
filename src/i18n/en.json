@@ -51,6 +51,10 @@
     "one": "%Ln open",
     "other": "%Ln open"
   },
+  "%Ln past their rhythm, furthest past first": {
+    "one": "%Ln past their rhythm, furthest past first",
+    "other": "%Ln past their rhythm, furthest past first"
+  },
   "%Ln people": {
     "one": "%Ln person",
     "other": "%Ln people"
@@ -62,10 +66,6 @@
   "%Ln people on %1": {
     "one": "%Ln person on %1",
     "other": "%Ln people on %1"
-  },
-  "%Ln people past the rhythm you set": {
-    "one": "%Ln person past the rhythm you set",
-    "other": "%Ln people past the rhythm you set"
   },
   "%Ln waiting": {
     "one": "%Ln waiting",

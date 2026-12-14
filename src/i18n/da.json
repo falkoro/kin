@@ -51,6 +51,10 @@
     "one": "%Ln åben",
     "other": "%Ln åbne"
   },
+  "%Ln past their rhythm, furthest past first": {
+    "one": "%Ln over sin rytme, længst over først",
+    "other": "%Ln over deres rytme, længst over først"
+  },
   "%Ln people": {
     "one": "%Ln person",
     "other": "%Ln personer"
@@ -62,10 +66,6 @@
   "%Ln people on %1": {
     "one": "%Ln person på %1",
     "other": "%Ln personer på %1"
-  },
-  "%Ln people past the rhythm you set": {
-    "one": "%Ln person over den rytme du har sat",
-    "other": "%Ln personer over den rytme du har sat"
   },
   "%Ln waiting": {
     "one": "%Ln venter",

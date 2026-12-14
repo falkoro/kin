@@ -223,7 +223,7 @@ Item {
                     visible: !backend.firstRun
                     Layout.topMargin: 30
                     title: qsTr("Going quiet")
-                    detail: backend.quiet.length ? qsTr("%Ln people past the rhythm you set", "", backend.quiet.length) : ""
+                    detail: backend.quiet.length ? qsTr("%Ln past their rhythm, furthest past first", "", backend.quiet.length) : ""
                     hints: [["n", qsTr("not now")], ["r", qsTr("drop rhythm")], ["↵", qsTr("open")]]
                 }
                 Label {
