@@ -63,7 +63,7 @@ std::optional<Entry> lastContact(const Record &r) {
 
 QJsonObject dueJson(const Owed &o) {
     return {{"person", ref(*o.person)}, {"id", o.task.id}, {"due", o.task.due.toString(Qt::ISODate)},
-            {"due_words", inWords(o.task.due)}, {"late_days", o.lateDays}, {"text", o.task.text}};
+            {"due_words", inWords(o.task.due)}, {"late_days", o.lateDays}, {"text", o.task.text}, {"via", viaJson(o.task.via)}};
 }
 
 QJsonObject quietJson(const Quiet &q) {
