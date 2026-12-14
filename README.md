@@ -12,6 +12,9 @@ agents reaches with its own token.
 Kin contains no language model. [docs/design.md](docs/design.md) explains how
 it works in depth.
 
+The window follows Omarchy's language. Its catalogs other than English, in
+`src/i18n/`, are machine translations; corrections are welcome.
+
 - [Self-hosting](#self-hosting)
 - [The client](#the-client)
 - [Local mode, without a server](#local-mode-without-a-server)
