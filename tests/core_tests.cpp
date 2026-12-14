@@ -2,10 +2,14 @@
 // Every person here is made up; every address uses an .example domain.
 #include <QtTest>
 
+#include <filesystem>
+
 #include "dates.h"
 #include "frontmatter.h"
 #include "journal.h"
 #include "lint.h"
+#include "privatestore.h"
+#include "settings.h"
 #include "personfile.h"
 #include "vault.h"
 #include "writer.h"
@@ -1225,6 +1229,19 @@ private slots:
         QVERIFY2(!text.contains("tall one") && !text.contains("Ola Berg"), text.constData());
     }
 
+    void forgetIgnoresUndoneMerge() {
+        Board b;
+        put(b.dir.path(), "people/j-smit.md", jSmit);
+        const Result m = b.w().merge("Jan Smit", "J. Smit", Actor{});
+        QCOMPARE(b.w().undo(m.change, -1, Actor{}).status, QString("applied"));
+        b.w().addFollowup("J. Smit", QDate(2027, 1, 4), "Bring the red van back", said, false, Actor{}, kToday);
+        b.w().markSeen(Actor{});
+        QCOMPARE(b.w().forget("Jan Smit", Actor{}, false, kToday).status, QString("applied"));
+        const QStringList lines = b.journalLines();
+        QVERIFY(std::any_of(lines.begin(), lines.end(), [](const QString &l) { return l.contains("Bring the red van back"); }));
+        QVERIFY(std::any_of(lines.begin(), lines.end(), [](const QString &l) { return l.contains("\"op\":\"seen\""); }));
+    }
+
     void forgetNamesBackupDate() {
         Board b;
         const Result on = b.w().forget("Sanne Bakker", Actor{}, true, kToday);
@@ -1316,6 +1333,109 @@ private slots:
     }
 };
 
+class PrivateTests : public QObject {
+    Q_OBJECT
+private slots:
+    void privatePermissions() {
+        QTemporaryDir dir;
+        PrivateStore store(dir.path() + "/kin/private");
+        namespace fs = std::filesystem;
+        QVERIFY(fs::status((dir.path() + "/kin/private").toStdString()).permissions() == fs::perms::owner_all);
+        const QString path = store.ensure("p-7f3k", "Sanne Bakker");
+        QCOMPARE(path, dir.path() + "/kin/private/p-7f3k.md");
+        QVERIFY(fs::status(path.toStdString()).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
+        QVERIFY(store.path("../escape").isEmpty());
+        QVERIFY(store.ensure("../escape", "x").isEmpty());
+    }
+
+    void privateMoveAfterMerge() {
+        QTemporaryDir dir;
+        PrivateStore store(dir.path());
+        put(dir.path(), "p-js22.md", "<!-- header -->\n\n- Home: Oak Lane 4\n");
+        put(dir.path(), "p-j4n5.md", "<!-- header -->\n\n- Birthday: 3 May\n");
+        QVERIFY(store.move("p-js22", "p-j4n5"));
+        QCOMPARE(store.ids(), QStringList{"p-j4n5"});
+        const auto facts = store.facts("p-j4n5");
+        QCOMPARE(facts.size(), 2);
+        QCOMPARE(facts[1], qMakePair(QString("Home"), QString("Oak Lane 4")));
+        QVERIFY(store.remove("p-j4n5"));
+        QVERIFY(store.ids().isEmpty());
+    }
+
+    void privateNeverLeavesTheStore() {
+        Board b;
+        QTemporaryDir home;
+        PrivateStore store(home.path());
+        QFile f(store.ensure("p-7f3k", "Sanne Bakker"));
+        QVERIFY(f.open(QIODevice::Append));
+        f.write("- Partner: SENTINEL-7781\n");
+        f.close();
+        QByteArray seen;
+        seen += QJsonDocument(b.w().record(specPayload(), Actor{}, kToday).toJson()).toJson();
+        for (const Hit &h : b.w().vault().search("Sanne"))
+            seen += h.line.toUtf8();
+        for (const Problem &p : lint(b.w(), true, Actor{}).problems)
+            seen += p.message.toUtf8();
+        put(b.dir.path(), "people/s-bakker.md", person("id: p-sb22\nname: S. Bakker"));
+        seen += QJsonDocument(b.w().merge("p-7f3k", "p-sb22", Actor{}).toJson()).toJson();
+        QVERIFY(!seen.contains("SENTINEL"));
+        for (const QByteArray &bytes : snapshot(b.dir.path()))
+            QVERIFY(!bytes.contains("SENTINEL"));
+        for (const QString &line : b.journalLines())
+            QVERIFY(!line.contains("SENTINEL"));
+    }
+};
+
+class SettingsTests : public QObject {
+    Q_OBJECT
+private slots:
+    void tomlTolerant() {
+        const auto t = readToml(
+            "# a comment\n"
+            "top = 1\n"
+            "[server]\n"
+            "url = \"http://127.0.0.1:7350\"   # the server\n"
+            "edit = 'ssh box -t nvim /srv/kin/{file}'\n"
+            "[agent]\n"
+            "model = sonnet\n"
+            "max_budget_usd = 0.10\n"
+            "[weird.table]\n"
+            "what = true\n"
+            "this line is nonsense\n"
+            "[kinds.client]\n"
+            "label = \"Client\"\n"
+            "plural = \"Clients\"\n");
+        QCOMPARE(t[""]["top"].toDouble(), 1.0);
+        QCOMPARE(t["server"]["url"].toString(), QString("http://127.0.0.1:7350"));
+        QCOMPARE(t["server"]["edit"].toString(), QString("ssh box -t nvim /srv/kin/{file}"));
+        QCOMPARE(t["agent"]["model"].toString(), QString("sonnet"));
+        QCOMPARE(t["agent"]["max_budget_usd"].toDouble(), 0.10);
+        QCOMPARE(t["weird.table"]["what"].toBool(), true);
+        QCOMPARE(t["kinds.client"]["plural"].toString(), QString("Clients"));
+
+        QTemporaryDir dir;
+        const ClientSettings none = ClientSettings::read(dir.path() + "/missing.toml");
+        QVERIFY(none.server.isEmpty());
+        QCOMPARE(none.model, QString("haiku"));
+        QCOMPARE(none.maxBudgetUsd, 0.05);
+        put(dir.path(), "kin.toml", "[server]\nurl = \"http://127.0.0.1:7350/\"\n[agent]\nmodel = \"sonnet\"\n");
+        const ClientSettings some = ClientSettings::read(dir.path() + "/kin.toml");
+        QCOMPARE(some.server, QString("http://127.0.0.1:7350"));
+        QCOMPARE(some.model, QString("sonnet"));
+
+        const FolderSettings defaults = FolderSettings::read(dir.path() + "/missing.toml");
+        QStringList keys;
+        for (const Kind &k : defaults.kinds)
+            keys << k.key + "|" + k.label;
+        QCOMPARE(keys, (QStringList{"client|", "lead|", "collaborator|", "maintainer|", "friend|"}));
+        put(dir.path(), "folder.toml", "[kinds.friend]\n[kinds.client]\nlabel = \"Klant\"\nplural = \"Klanten\"\n[kinds.supplier]\n");
+        const FolderSettings own = FolderSettings::read(dir.path() + "/folder.toml");
+        QCOMPARE(own.kinds.size(), 3);
+        QCOMPARE(own.kinds[1].label, QString("Klant"));
+        QCOMPARE(own.kinds[2].key, QString("supplier"));
+    }
+};
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     int failed = 0;
@@ -1329,6 +1449,8 @@ int main(int argc, char **argv) {
     { MergeTests t; failed |= QTest::qExec(&t, argc, argv); }
     { ForgetTests t; failed |= QTest::qExec(&t, argc, argv); }
     { LintTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { PrivateTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { SettingsTests t; failed |= QTest::qExec(&t, argc, argv); }
     return failed;
 }
 
