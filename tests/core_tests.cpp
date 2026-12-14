@@ -559,6 +559,7 @@ private slots:
         QCOMPARE(Vault::fold("Mehmet Yıldız"), QString("mehmet yildiz"));
         QCOMPARE(Vault::fold("Søren Ærø"), QString("aero soren"));
         QCOMPARE(Vault::fold("Straße Łukasz Đorđe"), QString("dorde lukasz strasse"));
+        QCOMPARE(Vault::fold(QString("ZOË Café — Jose") + QChar(0x0301) + " ¶ Ålborg"), QString("alborg cafe jose zoe"));
         QCOMPARE(Vault::slug("Tomás Ferreira"), QString("tomas-ferreira"));
         QCOMPARE(Vault::slug("李小龍"), QString("someone"));
     }

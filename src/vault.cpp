@@ -36,11 +36,10 @@ bool near(const QString &a, const QString &b) {
     return editDistance(a, b) <= (shorter >= 8 ? 2 : 1);
 }
 
-QString plainFold(const QString &text) {
-    if (std::all_of(text.begin(), text.end(), [](QChar c) { return c.unicode() < 128; }))
-        return text.toLower();   // nothing to decompose; most lines, and much faster
-    QString out;
-    const QString decomposed = text.toLower().normalized(QString::NormalizationForm_KD);
+// Folds a stretch of non-ASCII text: lower case, accents dropped, and a few
+// letters that have no decomposition spelled out.
+void foldRun(QStringView run, QString &out) {
+    const QString decomposed = run.toString().toLower().normalized(QString::NormalizationForm_KD);
     for (const QChar c : decomposed) {
         if (c.category() == QChar::Mark_NonSpacing)
             continue;
@@ -55,6 +54,30 @@ QString plainFold(const QString &text) {
         case 0x00FE: out += "th"; break;   // þ
         default: out += c;
         }
+    }
+}
+
+// ASCII is only lowered; the rest goes through foldRun a stretch at a time,
+// because normalising whole lines made search slow on a large folder.
+QString plainFold(const QString &text) {
+    QString out;
+    out.reserve(text.size());
+    for (qsizetype i = 0; i < text.size();) {
+        const bool ascii = text[i].unicode() < 128;
+        qsizetype j = i;
+        while (j < text.size() && (text[j].unicode() < 128) == ascii)
+            ++j;
+        if (ascii) {
+            const qsizetype at = out.size();
+            out.append(QStringView(text).sliced(i, j - i));
+            for (QChar *c = out.data() + at, *end = out.data() + out.size(); c != end; ++c) {
+                if (c->unicode() >= 'A' && c->unicode() <= 'Z')
+                    *c = QChar(c->unicode() + 32);
+            }
+        } else {
+            foldRun(QStringView(text).sliced(i, j - i), out);
+        }
+        i = j;
     }
     return out;
 }
