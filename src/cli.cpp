@@ -58,6 +58,7 @@ const char *usage =
     "This computer:\n"
     "  kin private <person>                the path of their private facts file\n"
     "  kin mcp [--scope upkeep]            Kin's tools for an agent, over MCP on stdio\n"
+    "  kin skill [install]                 the agent skill, or install it for Claude Code\n"
     "\n"
     "The server:\n"
     "  kin serve [--data DIR] [--port 7350] [--bind 127.0.0.1]\n"
@@ -419,7 +420,7 @@ bool wantsWindow(const QStringList &args) {
 }
 
 bool isCommand(const QStringList &args) {
-    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "tell", "jobs", "mcp", "serve", "token", "health"}.contains(args.first()));
+    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "tell", "jobs", "skill", "mcp", "serve", "token", "health"}.contains(args.first()));
 }
 
 int runCli(const QStringList &args) {
@@ -440,6 +441,8 @@ int runCli(const QStringList &args) {
     }
     if (command == "mcp")
         return runMcp(args.mid(1));
+    if (command == "skill")
+        return runSkill(args.mid(1));
     if (command == "serve")
         return runServe(args.mid(1));
     if (command == "token")

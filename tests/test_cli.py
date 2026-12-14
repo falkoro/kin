@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 
-KIN = os.path.abspath(sys.argv.pop(1)) if len(sys.argv) > 1 else "build/kin"
+KIN = "build/kin"
 
 SANNE = """---
 id: p-7f3k
@@ -378,5 +378,91 @@ class Tell(Base):
         self.assertEqual((self.fake / "config-mode").read_text(), "0o600")
 
 
+FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+log = pathlib.Path(os.environ["FAKE_CLAUDE_LOG"])
+with log.open("a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+added = log.with_suffix(".added")
+if sys.argv[1:3] == ["mcp", "get"]:
+    sys.exit(0 if added.exists() else 1)
+if sys.argv[1:3] == ["mcp", "add"]:
+    added.touch()
+"""
+
+
+class Skill(Base):
+    """kin skill install, only ever in a temporary HOME with a fake claude first on PATH."""
+
+    def setUp(self):
+        super().setUp()
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "claude").write_text(FAKE_CLAUDE)
+        (bin_dir / "claude").chmod(0o755)
+        self.log = self.home / "claude.log"
+        self.env.update(PATH=f"{bin_dir}:{self.env['PATH']}", FAKE_CLAUDE_LOG=str(self.log))
+        self.settings = self.home / ".claude/settings.json"
+
+    def install(self):
+        r = self.kin("skill", "install", "--json")
+        return r.returncode, json.loads(r.stdout), r.stderr
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    RULES = ["Read(~/.local/share/kin/private/**)", "Edit(~/.local/share/kin/private/**)"]
+
+    def test_skill_install_local(self):
+        code, result, err = self.install()
+        self.assertEqual(code, 0, err)
+        skill = self.home / ".agents/skills/kin/SKILL.md"
+        self.assertEqual(skill.read_text(), self.kin("skill").stdout)
+        self.assertTrue(skill.read_text().startswith("---\nname: kin\n"))
+        link = self.home / ".claude/skills/kin"
+        self.assertEqual(os.readlink(link), "../../.agents/skills/kin")
+        self.assertEqual((link / "SKILL.md").read_text(), skill.read_text())
+        self.assertEqual(json.loads(self.settings.read_text())["permissions"]["deny"], self.RULES)
+        self.assertEqual(result["deny_rules"], self.RULES)
+        self.assertEqual(self.calls()[-1], ["mcp", "add", "--scope", "user", "kin", "--", os.path.abspath(KIN), "mcp"])
+        self.assertEqual((result["mcp"], result["token_note"]), ("added", ""))
+
+    def test_skill_install_idempotent(self):
+        self.settings.parent.mkdir()
+        before = {"model": "opus", "permissions": {"allow": ["Bash(ls)"], "deny": ["Read(~/.ssh/**)"]}, "hooks": {"Stop": []}}
+        self.settings.write_text(json.dumps(before, indent=4))
+        self.assertEqual(self.install()[0], 0)
+        self.assertEqual(self.install()[0], 0)
+        after = json.loads(self.settings.read_text())
+        self.assertEqual(after["permissions"]["deny"], ["Read(~/.ssh/**)", *self.RULES])
+        self.assertEqual({k: v for k, v in after.items() if k != "permissions"}, {"model": "opus", "hooks": {"Stop": []}})
+        self.assertEqual(after["permissions"]["allow"], ["Bash(ls)"])
+        self.assertEqual(json.loads((self.home / ".claude/settings.json.kin-backup").read_text()), before)
+        self.assertEqual([c[:2] for c in self.calls()], [["mcp", "get"], ["mcp", "add"], ["mcp", "get"]])
+
+    def test_skill_install_bad_settings(self):
+        self.settings.parent.mkdir()
+        self.settings.write_text('{"model": "opus",,}')
+        code, result, err = self.install()
+        self.assertEqual(code, 1)
+        self.assertIn("left it alone", err)
+        self.assertEqual(self.settings.read_text(), '{"model": "opus",,}')
+        self.assertEqual((result["deny_rules"], result["mcp"]), ([], "not added"))
+        self.assertEqual(self.calls(), [])
+
+    def test_skill_install_existing_folder(self):
+        own = self.home / ".claude/skills/kin"
+        own.mkdir(parents=True)
+        (own / "SKILL.md").write_text("my own")
+        code, result, err = self.install()
+        self.assertEqual(code, 1)
+        self.assertIn("folder of its own", err)
+        self.assertEqual((own / "SKILL.md").read_text(), "my own")
+        self.assertFalse(own.is_symlink())
+        self.assertEqual(result["link"], "")
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        KIN = os.path.abspath(sys.argv.pop(1))
     unittest.main()

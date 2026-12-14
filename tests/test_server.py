@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 
 import recording_proxy
+import test_cli
 import test_mcp
 
 KIN = "build/kin"
@@ -240,6 +241,28 @@ class ServerTests(Served):
         argv = json.loads(next(fake.glob("argv-*.json")).read_text())
         self.assertFalse([a for a in argv if self.token in a or "40 seats" in a])
         self.assertEqual((fake / "config-mode").read_text(), "0o600")
+
+    def test_skill_install_server(self):
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "claude").write_text(test_cli.FAKE_CLAUDE)
+        (bin_dir / "claude").chmod(0o755)
+        log = self.home / "claude.log"
+        env = dict(self.client_env(), PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_CLAUDE_LOG=str(log))
+
+        (self.home / ".config/kin/token").write_text("kin_wrong\n")
+        r = subprocess.run([KIN, "skill", "install", "--json"], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("kin token add", r.stderr)
+        self.assertNotIn("add", log.read_text())
+
+        (self.home / ".config/kin/token").write_text(self.token + "\n")
+        r = subprocess.run([KIN, "skill", "install", "--json"], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        added = json.loads(log.read_text().splitlines()[-1])
+        self.assertEqual(added, ["mcp", "add", "--transport", "http", "--scope", "user", "kin", self.base + "/mcp",
+                                 "--header", "Authorization: Bearer " + self.token])
+        self.assertIn("~/.claude.json", json.loads(r.stdout)["token_note"])
 
     def test_actor_names_device(self):
         env = self.client_env()
