@@ -238,7 +238,7 @@ class McpCase(Fixture):
         error, data = self.call(t, "undo")
         self.assertTrue(error)
         self.assertEqual(data["status"], "refused")
-        self.assertIn("only with --scope upkeep", data["reason"])
+        self.assertIn("needs kin mcp --scope upkeep", data["reason"])
         self.assertEqual(self.journal()[-1]["status"], "refused")
         self.assertIn("Seats: 40", (self.folder / "people/sanne-bakker.md").read_text())
 

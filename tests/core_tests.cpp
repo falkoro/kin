@@ -681,7 +681,7 @@ private slots:
         const QString before = b.read("people/sanne-bakker.md");
         const Result r = b.w().addFollowup("Sanne", QDate(2026, 12, 13), "Call back", said, false, Actor{}, kToday);
         QCOMPARE(r.status, QString("refused"));
-        QCOMPARE(r.reason, QString("Sun 13 Dec 2026 is in the past"));
+        QCOMPARE(r.reason, QString("Follow-up not saved: Sun 13 Dec 2026 is in the past."));
         QCOMPARE(b.read("people/sanne-bakker.md"), before);
         QCOMPARE(QJsonDocument::fromJson(b.journalLines().last().toUtf8()).object()["status"].toString(), QString("refused"));
         QCOMPARE(b.w().addFollowup("Sanne", QDate(2026, 12, 13), "Call back", said, true, Actor{}, kToday).status, QString("applied"));
@@ -920,7 +920,17 @@ private slots:
         payload["entry"] = QJsonObject{{"type", "lunch"}, {"text", "x"}};
         const Result r = b.w().record(payload, Actor{}, kToday);
         QCOMPARE(r.status, QString("refused"));
-        QVERIFY2(r.reason.contains("Tue 1 Dec 2026 is in the past") && r.reason.contains("\"lunch\" isn't an entry type"), qPrintable(r.reason));
+        QCOMPARE(r.reason, QString("Nothing saved: \"lunch\" isn't an entry type; Tue 1 Dec 2026 is in the past."));
+        QCOMPARE(b.read("people/sanne-bakker.md"), QString(sanneBefore));
+    }
+
+    // A refusal says what wasn't saved and why, in a sentence a person reads.
+    void refusalSaysWhatWasntSaved() {
+        Board b;
+        const QString plain("Fact not saved: \"Reviews: when\" isn't a fact name.");
+        QCOMPARE(b.w().setFact("Sanne Bakker", "Reviews: when", "after 10", said, Actor{}, kToday).reason, plain);
+        QJsonObject payload{{"who", "Sanne Bakker"}, {"facts", QJsonArray{QJsonObject{{"key", "Reviews: when"}, {"value", "after 10"}}}}};
+        QCOMPARE(b.w().record(payload, Actor{}, kToday).reason, plain);
         QCOMPARE(b.read("people/sanne-bakker.md"), QString(sanneBefore));
     }
 

@@ -171,7 +171,8 @@ QJsonObject McpSession::callTool(const QString &name, QJsonObject args) {
     const Source typed{"typed", m_context.sentenceQuote, {}, {}, m_context.sentenceAt.toString(Qt::ISODate)};
 
     if (it->upkeep && (!m_context.upkeep || stamped)) {
-        const QString reason = stamped ? QString(name) + " isn't open to a sentence typed into Kin" : QString(name) + " is only with --scope upkeep";
+        const QString reason = stamped ? "Not done: a sentence typed into Kin can't use " + QString(name) + "."
+                                       : "Not done: " + QString(name) + " needs kin mcp --scope upkeep.";
         const QJsonObject r = writer.refuse(name, args, reason, stamped ? typed : Source{}, actor).toJson();
         return toolText(QString::fromUtf8(QJsonDocument(r).toJson(QJsonDocument::Compact)), true, r);
     }

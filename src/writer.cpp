@@ -205,7 +205,7 @@ Result Writer::commit(Change change, const Build &build, bool refuseOnFalse) {
 
     if (!files.refused.isEmpty()) {
         change.status = "refused";
-        change.reason = "\"" + *files.refused.begin() + "\" isn't a file Kin writes";
+        change.reason = "Nothing saved: \"" + *files.refused.begin() + "\" isn't a file Kin writes.";
         change.edits.clear();
         m_journal.append(change);
         return {"refused", change.id, {}, change.reason, {}, {}, {}};
@@ -333,6 +333,18 @@ QString freePath(const Writer::Files &files, const QString &folder, const QStrin
     return path;
 }
 
+// Why a fact can't take this name, in words a reader of the journal
+// follows; empty when it can.
+QString factNameProblem(const QString &key) {
+    if (key.isEmpty())
+        return "the fact has no name";
+    if (key.contains(':'))
+        return "\"" + key + "\" isn't a fact name";
+    if (key.size() > 60)
+        return "\"" + key.left(30) + "…\" is too long for a fact name";
+    return {};
+}
+
 } // namespace
 
 // Creates a person (and their org, if it's new) inside a change. Returns the id.
@@ -451,9 +463,9 @@ Result Writer::addFollowup(const QString &who, QDate due, const QString &text, c
     if (!due.isValid())
         return {"error", {}, {}, "the follow-up needs a date", {}, {}, {}};
     if (due < today && !allowPast)
-        return refuse("add_followup", call, inWords(due) + " is in the past", source, actor);
+        return refuse("add_followup", call, "Follow-up not saved: " + inWords(due) + " is in the past.", source, actor);
     if (cleanText(text).isEmpty())
-        return refuse("add_followup", call, "the follow-up has no text", source, actor);
+        return refuse("add_followup", call, "Follow-up not saved: it has no text.", source, actor);
     return commit(start("add_followup", actor, source, call), [&](Change &c, Files &files, QString *reason) {
         QString path;
         PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
@@ -502,10 +514,10 @@ Result Writer::setFact(const QString &who, const QString &key, const QString &va
     const QString id = r->id, name = r->name;
     const QJsonObject call{{"who", who}, {"key", key}, {"value", value}};
     const QString k = cleanText(key), v = cleanText(value);
-    if (k.isEmpty() || k.contains(':') || k.size() > 60)
-        return refuse("set_fact", call, "a fact's key must be 1 to 60 characters without a colon", source, actor);
+    if (const QString problem = factNameProblem(k); !problem.isEmpty())
+        return refuse("set_fact", call, "Fact not saved: " + problem + ".", source, actor);
     if (v.isEmpty())
-        return refuse("set_fact", call, "the fact has no value", source, actor);
+        return refuse("set_fact", call, "Fact not saved: \"" + k + "\" has no value.", source, actor);
     for (const Fact &f : r->facts) {
         if (f.key.compare(k, Qt::CaseInsensitive) == 0 && f.value == v)
             return {"applied", {}, name + "'s " + f.key + " is already " + v, {}, {}, {}, {}};
@@ -572,7 +584,7 @@ Result Writer::dropRhythm(const QString &who, const Actor &actor) {
         return e;
     const QString id = r->id, name = r->name;
     if (r->rhythm.isEmpty())
-        return refuse("drop_rhythm", {{"who", who}}, name + " has no rhythm", {}, actor);
+        return refuse("drop_rhythm", {{"who", who}}, "Nothing changed: " + name + " has no rhythm.", {}, actor);
     return commit(start("drop_rhythm", actor, {}, {{"who", who}}), [&](Change &c, Files &files, QString *reason) {
         QString path;
         PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
@@ -648,13 +660,13 @@ Result Writer::recordImpl(QJsonObject payload, Actor actor, QDate today, const Q
         Entry in;
         in.type = e["type"].toString().trimmed().toLower();
         if (!entryTypes().contains(in.type))
-            problems << "\"" + in.type + "\" isn't an entry type (" + entryTypes().join(", ") + ")";
+            problems << "\"" + in.type + "\" isn't an entry type";
         const QString date = e["date"].toString().trimmed();
         in.date = date.isEmpty() ? today : parsePast(date, today).value_or(QDate::fromString(date, Qt::ISODate));
         if (!in.date.isValid())
-            problems << "can't read the entry's date \"" + date + "\"";
+            problems << "Kin can't read the date \"" + date + "\"";
         else if (in.date > today)
-            problems << "an entry can't be dated after today (" + inWords(in.date) + " is still to come)";
+            problems << inWords(in.date) + " is still to come";
         in.text = cleanText(e["text"].toString());
         entry = in;
     }
@@ -666,7 +678,7 @@ Result Writer::recordImpl(QJsonObject payload, Actor actor, QDate today, const Q
             due = parseWhen(dueText, today).value_or(QDate());
         const QString text = cleanText(f["text"].toString());
         if (!due.isValid())
-            problems << "can't read the follow-up's date \"" + dueText + "\"";
+            problems << "Kin can't read the date \"" + dueText + "\"";
         else if (due < today && !allowPast)
             problems << inWords(due) + " is in the past";
         if (text.isEmpty())
@@ -676,18 +688,22 @@ Result Writer::recordImpl(QJsonObject payload, Actor actor, QDate today, const Q
     for (const QJsonValue &v : payload["facts"].toArray()) {
         const QJsonObject f = v.toObject();
         const QString key = cleanText(f["key"].toString()), value = cleanText(f["value"].toString());
-        if (key.isEmpty() || key.contains(':') || key.size() > 60)
-            problems << "a fact's key must be 1 to 60 characters without a colon (\"" + key + "\")";
-        if (value.isEmpty())
-            problems << "the fact \"" + key + "\" has no value";
+        if (const QString problem = factNameProblem(key); !problem.isEmpty())
+            problems << problem;
+        else if (value.isEmpty())
+            problems << "\"" + key + "\" has no value";
         facts << FactIn{key, value};
     }
     if (!entry && followups.isEmpty() && facts.isEmpty())
-        problems << "nothing to record: give an entry, a follow-up or a fact";
+        problems << "there was no entry, follow-up or fact";
     if (who.isEmpty())
-        problems << "who is it about?";
-    if (!problems.isEmpty())
-        return refuse("record", payload, problems.join("; "), source, actor);
+        problems << "it doesn't say who it's about";
+    // A record is saved whole or not at all, so the sentence names all of it.
+    if (!problems.isEmpty()) {
+        const qsizetype parts = (entry ? 1 : 0) + followups.size() + facts.size();
+        const QString what = parts != 1 ? "Nothing" : entry ? "Entry not" : followups.isEmpty() ? "Fact not" : "Follow-up not";
+        return refuse("record", payload, what + " saved: " + problems.join("; ") + ".", source, actor);
+    }
 
     const QString pending = payload["pending"].toString();
     QString settles = resolves;

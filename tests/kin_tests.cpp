@@ -937,7 +937,7 @@ private slots:
                 if (i.toMap()["kind"] == "refused")
                     refused << i.toMap()["name"].toString() + ": " + i.toMap()["text"].toString();
         QCOMPARE(refused.size(), 1);
-        QVERIFY(refused[0].startsWith("Daniel Weiss: a fact's key"));
+        QCOMPARE(refused[0], QString("Daniel Weiss: Fact not saved: \"Reviews: when\" isn't a fact name."));
     }
 
     void spaceFocusesLineAndKeysRest() {

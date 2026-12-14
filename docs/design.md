@@ -123,7 +123,8 @@ Acme"). It answers with one of these:
 - `already_recorded`, when the same source was recorded before, so logging the
   same mail twice does nothing.
 - `refused`, with the reason: a due date in the past without `allow_past`, a
-  fact key with a colon, nothing to record. Refusals are journaled too.
+  fact name with a colon, nothing to record. Each says in a sentence what
+  wasn't saved and why. Refusals are journaled too.
 
 Smaller calls exist for edits: `add_followup`, `complete_followup`,
 `set_fact` and `create_person`.
