@@ -4,6 +4,7 @@
 
 #include "dates.h"
 #include "frontmatter.h"
+#include "journal.h"
 #include "lint.h"
 #include "personfile.h"
 #include "vault.h"
@@ -1170,6 +1171,58 @@ private slots:
         QCOMPARE(last["op"].toString(), QString("forget"));
         QCOMPARE(last["call"].toObject()["subject"].toString(), QString("p-7f3k"));
         QVERIFY(!b.w().vault().resolve("Sanne").record);
+    }
+
+    void forgetAfterMergeScrubsBoth() {
+        Board b;
+        put(b.dir.path(), "people/j-smit.md", jSmit);
+        QJsonObject payload = specPayload();
+        payload["who"] = "J. Smit";
+        payload["source"] = QJsonObject{{"kind", "said"}, {"quote", "J. Smit sold me the red van"}, {"at", "2026-12-14T09:12:00"}};
+        QCOMPARE(b.w().record(payload, Actor{}, kToday).status, QString("applied"));
+        QCOMPARE(b.w().merge("Jan Smit", "J. Smit", Actor{}).status, QString("applied"));
+        QCOMPARE(b.w().forget("Jan Smit", Actor{}, false, kToday).status, QString("applied"));
+        for (const QString &line : b.journalLines()) {
+            for (const char *trace : {"J. Smit", "red van", "Likes trains", "40 seats", "jan@smit"})
+                QVERIFY2(!line.contains(trace), qPrintable(line));
+        }
+    }
+
+    void linkOutsideFolderRefused() {
+        Board b;
+        QTemporaryDir outside;
+        put(outside.path(), "secret.md", person("id: p-out1\nname: Out Side", "## Next\n\n## Facts\n\n## Timeline\n\n## Notes\nSecret.\n"));
+        QVERIFY(QFile::link(outside.path() + "/secret.md", b.dir.path() + "/people/out-side.md"));
+        const Result r = b.w().setFact("Out Side", "Likes", "tea", said, Actor{}, kToday);
+        QCOMPARE(r.status, QString("refused"));
+        QVERIFY(r.reason.contains("outside Kin's folder"));
+    }
+
+    void forgetFollowsLinksBothWays() {
+        QTemporaryDir dir;
+        Journal journal(dir.path(), "test");
+        Change asked;
+        asked.id = "c-1";
+        asked.at = QDateTime(kToday, QTime(9, 0));
+        asked.op = "record";
+        asked.status = "pending";
+        asked.call = {{"who", "the tall one from the fair"}};
+        asked.source = Source{"said", "the tall one from the fair wants a demo", {}, {}, {}};
+        asked.echo = "Who is \"the tall one from the fair\"?";
+        Change settled = asked;
+        settled.id = "c-2";
+        settled.status = "applied";
+        settled.resolves = "c-1";
+        settled.call = {};
+        settled.edits = {Edit{"people/ola-berg.md", "p-0la1", "file", "file", {}, "---\nname: Ola Berg\n---\n"}};
+        QVERIFY(journal.append(asked));
+        QVERIFY(journal.append(settled));
+        QString error;
+        QVERIFY(journal.scrub("p-0la1", {"Ola Berg"}, &error));
+        QFile file(dir.path() + "/.kin/changes-test.jsonl");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray text = file.readAll();
+        QVERIFY2(!text.contains("tall one") && !text.contains("Ola Berg"), text.constData());
     }
 
     void forgetNamesBackupDate() {

@@ -117,6 +117,11 @@ PersonText *Writer::Files::open(const QString &path, QString *error) {
         *error = file.exists() ? "can't read " + path + ": " + file.errorString() : path + " is gone";
         return nullptr;
     }
+    // A link may point anywhere; Kin only reads and writes inside its folder.
+    if (!QFileInfo(file).canonicalFilePath().startsWith(QFileInfo(folder).canonicalFilePath() + '/')) {
+        *error = path + " leads outside Kin's folder";
+        return nullptr;
+    }
     QStringDecoder decoder(QStringDecoder::Utf8);
     const QString text = decoder(file.readAll());
     if (decoder.hasError()) {

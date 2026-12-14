@@ -290,23 +290,36 @@ bool Journal::scrub(const QString &subject, const QStringList &names, QString *e
         }
     }
     // A change is about them when it names them, lists them as a candidate, or
-    // settles or undoes a change that is (its echo repeats that change's text).
-    QSet<QString> about;
+    // is linked to a change that is: it settles or undoes one, or one settles
+    // or undoes it (each repeats the other's text). Someone merged into them
+    // is them too, so their own earlier changes go as well.
+    QSet<QString> subjects{subject}, about, linked;
     auto direct = [&](const Change &c) {
         const QString who = c.call["who"].toString().trimmed();
-        return c.subject() == subject || who == subject
+        return subjects.contains(c.subject()) || subjects.contains(who)
                || std::any_of(names.begin(), names.end(), [&](const QString &n) { return !n.isEmpty() && n.compare(who, Qt::CaseInsensitive) == 0; })
-               || std::any_of(c.edits.begin(), c.edits.end(), [&](const Edit &e) { return e.subject == subject; })
-               || std::any_of(c.candidates.begin(), c.candidates.end(), [&](const QJsonValue &v) { return v.toObject()["id"].toString() == subject; });
+               || std::any_of(c.edits.begin(), c.edits.end(), [&](const Edit &e) { return subjects.contains(e.subject); })
+               || std::any_of(c.candidates.begin(), c.candidates.end(), [&](const QJsonValue &v) { return subjects.contains(v.toObject()["id"].toString()); });
     };
     for (bool grew = true; grew;) {
         grew = false;
         for (const QVector<Line> &lines : std::as_const(files)) {
             for (const Line &l : lines) {
-                if (!l.parsed || about.contains(l.change.id))
+                const Change &c = l.change;
+                if (!l.parsed)
                     continue;
-                if (direct(l.change) || about.contains(l.change.resolves) || about.contains(l.change.undoes)) {
-                    about << l.change.id;
+                if (c.op == "merge" && subjects.contains(c.call["keep"].toString()) && !subjects.contains(c.call["gone"].toString())) {
+                    subjects << c.call["gone"].toString();
+                    grew = true;
+                }
+                if (about.contains(c.id))
+                    continue;
+                if (direct(c) || linked.contains(c.id) || about.contains(c.resolves) || about.contains(c.undoes)) {
+                    about << c.id;
+                    for (const QString &other : {c.resolves, c.undoes}) {
+                        if (!other.isEmpty())
+                            linked << other;
+                    }
                     grew = true;
                 }
             }
@@ -322,7 +335,12 @@ bool Journal::scrub(const QString &subject, const QStringList &names, QString *e
             }
             Change c = l.change;
             for (Edit &e : c.edits) {
-                if (e.subject != subject)
+                // A merge's whole-file edits hold both people's lines, whoever's file
+                // they are, and another person's line may name them.
+                const bool names_them = std::any_of(names.begin(), names.end(), [&](const QString &n) {
+                    return n.size() > 2 && (e.before.contains(n, Qt::CaseInsensitive) || e.after.contains(n, Qt::CaseInsensitive));
+                });
+                if (!subjects.contains(e.subject) && c.op != "merge" && !names_them)
                     continue;
                 if (!e.before.isEmpty())
                     e.before = forgotten;
@@ -332,7 +350,7 @@ bool Journal::scrub(const QString &subject, const QStringList &names, QString *e
             }
             QJsonArray candidates;
             for (const QJsonValue &v : std::as_const(c.candidates)) {
-                if (v.toObject()["id"].toString() != subject)
+                if (!subjects.contains(v.toObject()["id"].toString()))
                     candidates << v;
             }
             c.candidates = candidates;
