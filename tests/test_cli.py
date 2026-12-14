@@ -381,12 +381,13 @@ class Tell(Base):
 FAKE_CLAUDE = """#!/usr/bin/env python3
 import json, os, pathlib, sys
 log = pathlib.Path(os.environ["FAKE_CLAUDE_LOG"])
+stdin = sys.stdin.read() if sys.argv[-1] == "-" else None
 with log.open("a") as f:
-    f.write(json.dumps(sys.argv[1:]) + "\\n")
+    f.write(json.dumps(sys.argv[1:] + ([json.loads(stdin)] if stdin else [])) + "\\n")
 added = log.with_suffix(".added")
 if sys.argv[1:3] == ["mcp", "get"]:
     sys.exit(0 if added.exists() else 1)
-if sys.argv[1:3] == ["mcp", "add"]:
+if sys.argv[1:3] in (["mcp", "add"], ["mcp", "add-json"]):
     added.touch()
 """
 

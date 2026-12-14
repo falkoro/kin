@@ -109,10 +109,12 @@ QJsonArray addDenyRules(const QString &home, QStringList *problems) {
     return out;
 }
 
-int run(const QString &program, const QStringList &args) {
+int run(const QString &program, const QStringList &args, const QByteArray &input = {}) {
     QProcess p;
     p.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     p.start(program, args);
+    p.write(input);
+    p.closeWriteChannel();
     if (!p.waitForFinished(30000))
         return -1;
     p.readAllStandardOutput();
@@ -126,7 +128,6 @@ QString registerMcp(Dispatch &dispatch, QString *tokenNote, QStringList *problem
         return "no claude on PATH";
     if (run(claude, {"mcp", "get", "kin"}) == 0)
         return "already there";
-    QStringList args{"mcp", "add"};
     if (dispatch.remote()) {
         // A token the server refuses would be registered for nothing.
         const CommandResult check = dispatch.call("due", {});
@@ -134,14 +135,20 @@ QString registerMcp(Dispatch &dispatch, QString *tokenNote, QStringList *problem
             *problems << check.error;
             return "not added";
         }
-        args << "--transport" << "http" << "--scope" << "user" << "kin" << dispatch.settings().server + "/mcp"
-             << "--header" << "Authorization: Bearer " + dispatch.token();
+        // The entry goes in on stdin, so the token never shows in a process list.
+        const QJsonObject entry{{"type", "http"}, {"url", dispatch.settings().server + "/mcp"},
+                                {"headers", QJsonObject{{"Authorization", "Bearer " + dispatch.token()}}}};
+        if (run(claude, {"mcp", "add-json", "--scope", "user", "kin", "-"}, QJsonDocument(entry).toJson(QJsonDocument::Compact)) != 0) {
+            *problems << "claude mcp add-json didn't take Kin's server; add " + dispatch.settings().server
+                    + "/mcp with this computer's token yourself";
+            return "not added";
+        }
         *tokenNote = "Claude Code keeps this computer's token in ~/.claude.json, readable only by you.";
-    } else {
-        args << "--scope" << "user" << "kin" << "--" << QCoreApplication::applicationFilePath() << "mcp";
+        return "added";
     }
+    const QStringList args{"mcp", "add", "--scope", "user", "kin", "--", QCoreApplication::applicationFilePath(), "mcp"};
     if (run(claude, args) != 0) {
-        *problems << "claude mcp add didn't work; run it yourself: claude " + args.join(' ').replace(dispatch.token(), "<token>");
+        *problems << "claude mcp add didn't work; run it yourself: claude " + args.join(' ');
         return "not added";
     }
     return "added";

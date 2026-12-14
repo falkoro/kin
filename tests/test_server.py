@@ -260,8 +260,9 @@ class ServerTests(Served):
         r = subprocess.run([KIN, "skill", "install", "--json"], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         added = json.loads(log.read_text().splitlines()[-1])
-        self.assertEqual(added, ["mcp", "add", "--transport", "http", "--scope", "user", "kin", self.base + "/mcp",
-                                 "--header", "Authorization: Bearer " + self.token])
+        # The token goes in on stdin, never as an argument.
+        self.assertEqual(added, ["mcp", "add-json", "--scope", "user", "kin", "-",
+                                 {"type": "http", "url": self.base + "/mcp", "headers": {"Authorization": "Bearer " + self.token}}])
         self.assertIn("~/.claude.json", json.loads(r.stdout)["token_note"])
 
     def test_actor_names_device(self):
