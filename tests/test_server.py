@@ -220,6 +220,27 @@ class ServerTests(Served):
         self.assertIn("Talked through the server.", (self.folder / "people/jan-smit.md").read_text())
         self.assertFalse((self.home / "no-folder-here").exists())
 
+    def test_tell_through_server(self):
+        env = self.client_env()
+        agent = pathlib.Path(__file__).resolve().parent / "fake_agent.py"
+        with open(self.home / ".config/kin/kin.toml", "a") as f:
+            f.write(f'[agent]\ncommand = "{agent}"\n')
+        fake = self.home / "fake"
+        fake.mkdir()
+        sentence = "Had coffee with Sanne from Acme, she wants a quote for 40 seats before 10 Jan."
+        r = subprocess.run([KIN, "tell", sentence, "--json"], env=dict(env, FAKE_DIR=str(fake), FAKE_MODE="applied"),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        job = json.loads(r.stdout)
+        self.assertEqual((job["outcome"], job["writes"]), ("applied", 1))
+        change = self.journal()[-1]
+        self.assertEqual((change["actor"], change["source"]["kind"], change["source"]["quote"]),
+                         ("fake-agent on laptop", "typed", sentence))
+        self.assertTrue(change["sentence"].startswith("s-"))
+        argv = json.loads(next(fake.glob("argv-*.json")).read_text())
+        self.assertFalse([a for a in argv if self.token in a or "40 seats" in a])
+        self.assertEqual((fake / "config-mode").read_text(), "0o600")
+
     def test_actor_names_device(self):
         env = self.client_env()
         subprocess.run([KIN, "fact", "Jan Smit", "Drives", "a van"], env=env, capture_output=True, check=True)

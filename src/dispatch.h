@@ -18,6 +18,7 @@ public:
     QString where() const;                // "http://127.0.0.1:7350" or the folder
     const ClientSettings &settings() const { return m_settings; }
     Actor actor() const { return m_actor; }
+    QString token() const { return m_token; }
     void setActor(const Actor &actor) { m_actor = actor; }
 
     CommandResult call(const QString &name, const QJsonObject &args, int timeoutMs = 10000);

@@ -1,12 +1,16 @@
 #include "cli.h"
 
+#include "agent.h"
+#include "dates.h"
 #include "mcp.h"
 #include "server.h"
+#include "shortform.h"
 
 #include <QCoreApplication>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QThread>
 #include <cstdio>
 
 #include "dispatch.h"
@@ -46,6 +50,10 @@ const char *usage =
     "  kin merge <keep> <gone>\n"
     "  kin forget <person> --yes\n"
     "  kin lint [--fix]\n"
+    "\n"
+    "Free text:\n"
+    "  kin tell <sentence|-> [--about P]   the short form at once, anything else to the agent\n"
+    "  kin jobs [run]                      the agent's jobs, or run the queued ones\n"
     "\n"
     "This computer:\n"
     "  kin private <person>                the path of their private facts file\n"
@@ -327,6 +335,80 @@ int privateCommand(Dispatch &dispatch, const QStringList &args) {
     return 0;
 }
 
+QString printed(const QJsonObject &j, bool json, const QString &text) {
+    return json ? clean(QString::fromUtf8(QJsonDocument(j).toJson(QJsonDocument::Indented)), true) : text;
+}
+
+QString jobLine(const Job &j) {
+    const QString state = j.status == "done" ? j.outcome : j.status;
+    return j.id + "  " + state + "  " + j.sentence.simplified().left(60) + (j.reply.isEmpty() ? "" : "\n    " + j.reply.simplified()) + "\n";
+}
+
+// A sentence typed into Kin: the short form is recorded at once; anything
+// else becomes a job for the agent, and this waits for it.
+int tellCommand(Dispatch &dispatch, const QStringList &args) {
+    bool json = false;
+    QString about;
+    QStringList words;
+    for (int i = 0; i < args.size(); ++i) {
+        if (args[i] == "--json")
+            json = true;
+        else if (args[i] == "--about" && i + 1 < args.size())
+            about = args[++i];
+        else if (args[i].startsWith("--"))
+            return fail("kin tell takes a sentence, --about <person> and --json");
+        else
+            words << args[i];
+    }
+    const QString sentence = (words == QStringList{"-"} ? readStdin() : words.join(' ')).trimmed();
+    if (sentence.isEmpty() || sentence.size() > 2000)
+        return fail("kin tell needs a sentence of 1 to 2000 characters");
+
+    if (const ShortForm form = parseShortForm(sentence, today(), about); form.ok) {
+        const CommandResult r = dispatch.call("record", form.payload);
+        if (!r.error.isEmpty())
+            return fail(r.error);
+        out(printed(r.json, json, text("record", r.json)));
+        return r.code;
+    }
+
+    AgentJobs jobs;
+    const QString id = jobs.enqueue(sentence, about);
+    if (id.isEmpty())
+        return fail("can't write the job in " + AgentJobs::defaultDirectory());
+    // runQueue returns at once while another runner holds the queue; trying
+    // again each time covers a runner that let go just after this job came.
+    std::optional<Job> job;
+    while ((job = jobs.job(id)) && job->status != "done") {
+        jobs.runQueue(QCoreApplication::applicationFilePath(), dispatch.settings(), dispatch, today());
+        if ((job = jobs.job(id)) && job->status != "done")
+            QThread::msleep(250);
+    }
+    if (!job)
+        return fail("the job " + id + " is gone");
+    out(printed(job->toJson(), json, jobLine(*job)));
+    return job->outcome == "applied" || job->outcome == "asked" ? 0 : 1;
+}
+
+int jobsCommand(Dispatch &dispatch, const QStringList &args) {
+    const bool json = args.contains("--json");
+    AgentJobs jobs;
+    if (args.value(0) == "run") {
+        jobs.runQueue(QCoreApplication::applicationFilePath(), dispatch.settings(), dispatch, today());
+        return 0;
+    }
+    if (!args.isEmpty() && args != QStringList{"--json"})
+        return fail("kin jobs takes run or --json");
+    QJsonArray list;
+    QString lines;
+    for (const Job &j : jobs.jobs()) {
+        list << j.toJson();
+        lines += jobLine(j);
+    }
+    out(printed({{"jobs", list}}, json, lines.isEmpty() ? "No jobs.\n" : lines));
+    return 0;
+}
+
 } // namespace
 
 bool wantsWindow(const QStringList &args) {
@@ -337,7 +419,7 @@ bool wantsWindow(const QStringList &args) {
 }
 
 bool isCommand(const QStringList &args) {
-    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "mcp", "serve", "token", "health"}.contains(args.first()));
+    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "tell", "jobs", "mcp", "serve", "token", "health"}.contains(args.first()));
 }
 
 int runCli(const QStringList &args) {
@@ -367,6 +449,10 @@ int runCli(const QStringList &args) {
     Dispatch dispatch = Dispatch::fromEnvironment();
     if (command == "private")
         return privateCommand(dispatch, args.mid(1));
+    if (command == "tell")
+        return tellCommand(dispatch, args.mid(1));
+    if (command == "jobs")
+        return jobsCommand(dispatch, args.mid(1));
 
     bool json = false;
     QString error;
@@ -391,6 +477,6 @@ int runCli(const QStringList &args) {
         else if (command == "forget" && QFile::exists(store.path(forgot)))
             fail("your private notes on them stay on this computer, in " + store.path(forgot) + "; delete that file to drop them too");
     }
-    out(json ? clean(QString::fromUtf8(QJsonDocument(r.json).toJson(QJsonDocument::Indented)), true) : text(command, r.json));
+    out(printed(r.json, json, text(command, r.json)));
     return r.code;
 }

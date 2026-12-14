@@ -50,7 +50,7 @@ def person(front, body="## Next\n\n## Facts\n\n## Timeline\n\n## Notes\n"):
     return f"---\n{front}\n---\n\n{body}"
 
 
-class Kin(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = pathlib.Path(self.tmp.name)
@@ -91,6 +91,8 @@ class Kin(unittest.TestCase):
         path = self.folder / ".kin/changes-test.jsonl"
         return path.read_text().splitlines() if path.exists() else []
 
+
+class Kin(Base):
     def test_every_command_has_json(self):
         self.ok("due")
         self.ok("quiet", "--limit", "3")
@@ -274,6 +276,106 @@ class Kin(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("Usage", r.stderr)
         self.assertEqual(r.stdout, "")
+
+
+FAKE_AGENT = str(pathlib.Path(__file__).resolve().parent / "fake_agent.py")
+COFFEE = "Had coffee with Sanne from Acme, she wants a quote for 40 seats before 10 Jan."
+
+
+class Tell(Base):
+    """kin tell with fake_agent.py in place of claude."""
+
+    def setUp(self):
+        super().setUp()
+        (self.home / ".config/kin").mkdir(parents=True)
+        (self.home / ".config/kin/kin.toml").write_text(f'[agent]\ncommand = "{FAKE_AGENT}"\n')
+        self.fake = self.home / "fake"
+        self.fake.mkdir()
+        self.env["FAKE_DIR"] = str(self.fake)
+
+    def tell(self, mode, sentence=COFFEE, *extra):
+        r = subprocess.run([KIN, "tell", sentence, *extra, "--json"], capture_output=True, text=True,
+                           env={**self.env, "FAKE_MODE": mode}, timeout=60)
+        self.assertEqual(r.stderr, "")
+        return r.returncode, json.loads(r.stdout)
+
+    def jobs_dir(self):
+        return self.home / ".local/state/kin/jobs"
+
+    def test_tell_applied(self):
+        code, job = self.tell("applied")
+        self.assertEqual((code, job["status"], job["outcome"], job["writes"]), (0, "done", "applied", 1))
+        self.assertEqual(job["reply"], "Filed a coffee with Sanne.")
+        change = json.loads(self.journal()[-1])
+        self.assertEqual(change["source"]["kind"], "typed")
+        self.assertEqual(change["source"]["quote"], COFFEE)
+        self.assertEqual(change["sentence"], job["id"])
+        self.assertEqual(change["actor"], "fake-agent on test")
+        self.assertIn("Wants a quote for 40 seats.", (self.folder / "people/sanne-bakker.md").read_text())
+        self.assertEqual(oct(self.jobs_dir().stat().st_mode & 0o777), "0o700")
+        self.assertEqual(oct((self.jobs_dir() / (job["id"] + ".json")).stat().st_mode & 0o777), "0o600")
+        listed = self.ok("jobs")["jobs"]
+        self.assertEqual([j["id"] for j in listed], [job["id"]])
+
+    def test_tell_asked(self):
+        code, job = self.tell("asked", "Jan mentioned the ladder")
+        self.assertEqual((code, job["outcome"], job["writes"]), (0, "asked", 0))
+        self.assertIn("Which Jan", job["reply"])
+        self.assertEqual(self.journal(), [])
+
+    def test_tell_not_logged_in(self):
+        code, job = self.tell("not_logged_in")
+        self.assertEqual((code, job["outcome"]), (1, "not_logged_in"))
+
+    def test_tell_rate_limited(self):
+        code, job = self.tell("rate_limited")
+        self.assertEqual((code, job["outcome"]), (1, "rate_limited"))
+
+    def test_tell_partial(self):
+        code, job = self.tell("partial")
+        self.assertEqual((code, job["outcome"], job["writes"]), (1, "partial", 1))
+
+    def test_tell_timeout(self):
+        self.env.update(KIN_AGENT_TIMEOUT="1", FAKE_SLEEP="20")
+        started = time.monotonic()
+        code, job = self.tell("slow")
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual((code, job["outcome"], job["writes"]), (1, "timeout", 0))
+        self.assertEqual(self.journal(), [])
+
+    def test_tell_short_form_skips_agent(self):
+        code, result = self.tell("applied", "Sanne: call yesterday, about the quote; follow up next friday send it")
+        self.assertEqual((code, result["status"]), (0, "applied"))
+        self.assertFalse(list(self.fake.glob("argv-*")))
+        change = json.loads(self.journal()[-1])
+        self.assertEqual((change["source"]["kind"], change["source"]["quote"]),
+                         ("typed", "Sanne: call yesterday, about the quote; follow up next friday send it"))
+        text = (self.folder / "people/sanne-bakker.md").read_text()
+        self.assertIn("2026-12-13 call: about the quote", text)
+        self.assertIn("2026-12-18 send it", text)
+
+    def test_tell_about(self):
+        code, result = self.tell("applied", "call, she'll send the papers", "--about", "Jan Smit")
+        self.assertEqual((code, result["status"]), (0, "applied"))
+        self.assertIn("call: she'll send the papers", (self.folder / "people/jan-smit.md").read_text())
+
+    def test_jobs_one_at_a_time(self):
+        self.env["FAKE_SLEEP"] = "1"
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            done = list(pool.map(lambda s: self.tell("slow", s), ["Coffee with Sanne today", "Sanne said hello"]))
+        self.assertEqual([(code, job["outcome"]) for code, job in done], [(0, "applied"), (0, "applied")])
+        events = [line.split()[0] for line in (self.fake / "times.log").read_text().splitlines()]
+        self.assertEqual(events, ["start", "end", "start", "end"])
+
+    def test_sentence_not_in_argv(self):
+        secret = "Coffee with Sanne about the zebra-striped quote 7341"
+        self.tell("applied", secret)
+        argv = [json.loads(p.read_text()) for p in self.fake.glob("argv-*.json")]
+        self.assertEqual(len(argv), 1)
+        self.assertFalse([a for a in argv[0] if "zebra" in a])
+        self.assertIn("--strict-mcp-config", argv[0])
+        self.assertEqual(list(self.jobs_dir().glob("*.mcp.json")), [])
+        self.assertEqual((self.fake / "config-mode").read_text(), "0o600")
 
 
 if __name__ == "__main__":

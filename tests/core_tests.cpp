@@ -4,6 +4,7 @@
 
 #include <filesystem>
 
+#include "agent.h"
 #include "dates.h"
 #include "frontmatter.h"
 #include "journal.h"
@@ -1496,6 +1497,96 @@ private slots:
     }
 };
 
+class AgentTests : public QObject {
+    Q_OBJECT
+private slots:
+    void argumentsMatchDesign() {
+        qunsetenv("ANTHROPIC_API_KEY");
+        const ClientSettings settings;
+        const QStringList a = AgentJobs::arguments(settings, "/jobs/j-1.mcp.json", "PROMPT");
+        QCOMPARE(a, (QStringList{"-p", "--strict-mcp-config", "--mcp-config", "/jobs/j-1.mcp.json", "--tools", "",
+                                 "--allowedTools", "mcp__kin__*", "--no-session-persistence", "--output-format", "stream-json",
+                                 "--verbose", "--model", "haiku", "--append-system-prompt", "PROMPT"}));
+        qputenv("ANTHROPIC_API_KEY", "x");
+        QCOMPARE(AgentJobs::arguments(settings, "c", "p").mid(16), (QStringList{"--max-budget-usd", "0.05"}));
+        qunsetenv("ANTHROPIC_API_KEY");
+    }
+
+    void mcpConfigBothModes() {
+        ClientSettings local;
+        Dispatch here(local, {}, "/tmp/nowhere", "/tmp/nowhere-lock");
+        QCOMPARE(AgentJobs::mcpConfig(here, "/usr/bin/kin", "j-1", {}),
+                 (QJsonObject{{"mcpServers", QJsonObject{{"kin", QJsonObject{{"command", "/usr/bin/kin"},
+                                                                           {"args", QJsonArray{"mcp", "--sentence", "j-1"}}}}}}}));
+        ClientSettings remote;
+        remote.server = "http://127.0.0.1:7350";
+        Dispatch there(remote, "kin_secret", {}, {});
+        QCOMPARE(AgentJobs::mcpConfig(there, "/usr/bin/kin", "s-abc", "kin_secret"),
+                 (QJsonObject{{"mcpServers", QJsonObject{{"kin", QJsonObject{
+                     {"type", "http"}, {"url", "http://127.0.0.1:7350/mcp?sentence=s-abc"},
+                     {"headers", QJsonObject{{"Authorization", "Bearer kin_secret"}}}}}}}}));
+    }
+
+    void systemPromptHasDate() {
+        const QString p = AgentJobs::systemPrompt(QDate(2026, 12, 14), "Europe/Amsterdam", "About Sanne.");
+        QVERIFY(p.startsWith("Today is Monday 14 December 2026 (Europe/Amsterdam).\n"));
+        QVERIFY(p.contains("pending"));
+        QVERIFY(p.endsWith("About Sanne.\n"));
+        QVERIFY(!AgentJobs::systemPrompt(QDate(2026, 12, 14), "UTC", {}).contains("About"));
+    }
+
+    void outcomeTable() {
+        const auto result = [](bool error, const QString &text) {
+            return QJsonDocument(QJsonObject{{"type", "result"}, {"is_error", error}, {"result", text}}).toJson(QJsonDocument::Compact);
+        };
+        const QByteArray init = "{\"type\":\"system\",\"subtype\":\"init\"}\n";
+        struct Row { QByteArray stream; int writes, exit; QString outcome; };
+        const QVector<Row> rows{
+            {init + result(false, "Filed it."), 1, 0, "applied"},
+            {init + result(false, "Which Jan?"), 0, 0, "asked"},
+            {init + result(true, "Not logged in · Please run /login"), 0, 1, "not_logged_in"},
+            {init + result(true, "API Error: 429 rate limit"), 0, 1, "rate_limited"},
+            {init + result(true, "Tool failed"), 1, 1, "partial"},
+            {init, 0, 1, "failed"},
+        };
+        for (const Row &row : rows) {
+            QString reply;
+            QCOMPARE(AgentJobs::outcome(row.stream, row.writes, row.exit, &reply), row.outcome);
+        }
+        QString reply;
+        AgentJobs::outcome(init + result(false, "Which Jan?"), 0, 0, &reply);
+        QCOMPARE(reply, QString("Which Jan?"));
+    }
+
+    void queueFilesArePrivate() {
+        QTemporaryDir dir;
+        AgentJobs jobs(dir.path());
+        const QString id = jobs.enqueue("Coffee with Sanne", {});
+        QVERIFY(id.startsWith("j-"));
+        QCOMPARE(QFileInfo(dir.path() + "/jobs/" + id + ".json").permissions() & 0077, QFileDevice::Permissions());
+        QCOMPARE(QFileInfo(dir.path() + "/jobs").permissions() & 0077, QFileDevice::Permissions());
+        QCOMPARE(jobs.job(id)->sentence, QString("Coffee with Sanne"));
+        QVERIFY(!jobs.job("../x"));
+    }
+
+    void runnerLock() {
+        QTemporaryDir dir;
+        AgentJobs jobs(dir.path());
+        QVERIFY(!jobs.runnerActive());
+        {
+            QLockFile held(dir.path() + "/jobs/jobs.lock");
+            QVERIFY(held.tryLock(0));
+            QVERIFY(jobs.runnerActive());
+        }
+        // A runner that died leaves its lock behind; it doesn't block the queue.
+        QFile stale(dir.path() + "/jobs/jobs.lock");
+        QVERIFY(stale.open(QIODevice::WriteOnly));
+        stale.write("2147483646\n" + QCoreApplication::applicationName().toUtf8() + "\n" + QSysInfo::machineHostName().toUtf8() + "\n");
+        stale.close();
+        QVERIFY(!jobs.runnerActive());
+    }
+};
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     int failed = 0;
@@ -1512,6 +1603,7 @@ int main(int argc, char **argv) {
     { PrivateTests t; failed |= QTest::qExec(&t, argc, argv); }
     { SettingsTests t; failed |= QTest::qExec(&t, argc, argv); }
     { ShortFormTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { AgentTests t; failed |= QTest::qExec(&t, argc, argv); }
     return failed;
 }
 
