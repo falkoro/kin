@@ -1064,8 +1064,14 @@ private slots:
         auto *more = o.w->find("reviewMore");
         QVERIFY(more);
         QTRY_VERIFY(more->isVisible());
-        QCOMPARE(more->property("text").toString(), QString("1 more in Changes"));
-        QVERIFY(more->y() + more->height() <= more->parentItem()->height());
+        // How many groups fit depends on the fonts, which differ between machines,
+        // so this checks the rule rather than a count.
+        auto *list = more->parentItem();
+        const int shown = list->property("shown").toInt(), hidden = list->property("hidden").toInt();
+        QVERIFY(shown >= 1 && hidden >= 1);
+        QCOMPARE(shown + hidden, o.board.backend->review().size());
+        QCOMPARE(more->property("text").toString(), QString("%1 more in Changes").arg(hidden));
+        QVERIFY(more->y() + more->height() <= list->height());
         o.w->window->resize(1440, 1400);
         QTRY_VERIFY(!more->isVisible());
         QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
