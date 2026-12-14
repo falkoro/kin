@@ -22,7 +22,7 @@ endif()
 
 # The window's own sources; everything else in src/ is the core, shared by the
 # window, the commands, the server and the tests. A new core file needs no line here.
-set(kin_window_names backend theme translator)
+set(kin_window_names backend portalfilepicker theme translator)
 file(GLOB kin_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM kin_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 set(kin_window_sources)

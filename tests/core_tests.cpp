@@ -15,6 +15,7 @@
 #include "shortform.h"
 #include "personfile.h"
 #include "vault.h"
+#include "vcard.h"
 #include "writer.h"
 
 namespace {
@@ -1695,6 +1696,135 @@ private slots:
     }
 };
 
+class VcardTests : public QObject {
+    Q_OBJECT
+private slots:
+    // Made-up cards as a phone (2.1, quoted-printable) and webmail (3.0, 4.0) export them.
+    void readsEveryVersion() {
+        const QByteArray data =
+            "BEGIN:VCARD\r\nVERSION:2.1\r\n"
+            "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:M=C3=BCller;Ren=C3=A9e;;;\r\n"
+            "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Ren=C3=A9e M=\r\n"
+            "=C3=BCller\r\n"
+            "TEL;CELL;PREF:+31 6 1234 5678\r\n"
+            "EMAIL;INTERNET:renee@post.example\r\n"
+            "END:VCARD\r\n"
+            "BEGIN:VCARD\r\nVERSION:2.1\r\n"
+            "FN;CHARSET=ISO-8859-1;QUOTED-PRINTABLE:Jos=E9 Ortega\r\n"
+            "END:VCARD\r\n"
+            "BEGIN:VCARD\nVERSION:3.0\n"
+            "N:Lindqvist;Ingrid;Maria;;\n"
+            "item1.EMAIL;type=INTERNET;type=pref:ingrid@mail.example\n"
+            "item2.EMAIL;type=INTERNET:ingrid.l@work.example\n"
+            "ORG:Fjord & Co\\, Design;Studio\n"
+            "NOTE:A long note that is folded onto\n"
+            "  a second line\n"
+            "END:VCARD\n"
+            "BEGIN:VCARD\r\nVERSION:4.0\r\n"
+            "FN:Priya\r\n"
+            "  Raman\r\n"
+            "TEL;VALUE=uri;TYPE=\"voice,cell\":tel:+44-20-7946-0958\r\n"
+            "EMAIL:priya@lab.example\r\n"
+            "EMAIL:PRIYA@lab.example\r\n"
+            "END:VCARD\r\n"
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nEMAIL:nobody@void.example\r\nEND:VCARD\r\n";
+        QStringList problems;
+        const QVector<Card> cards = readVcards(data, &problems);
+        QCOMPARE(cards.size(), 4);
+        QCOMPARE(cards[0].name, QString("Renée Müller"));
+        QCOMPARE(cards[0].phones, QStringList{"+31 6 1234 5678"});
+        QCOMPARE(cards[0].emails, QStringList{"renee@post.example"});
+        QCOMPARE(cards[1].name, QString("José Ortega"));
+        QCOMPARE(cards[2].name, QString("Ingrid Maria Lindqvist"));
+        QCOMPARE(cards[2].emails, (QStringList{"ingrid@mail.example", "ingrid.l@work.example"}));
+        QCOMPARE(cards[2].org, QString("Fjord & Co, Design"));
+        QCOMPARE(cards[3].name, QString("Priya Raman"));
+        QCOMPARE(cards[3].phones, QStringList{"+44-20-7946-0958"});
+        QCOMPARE(cards[3].emails, QStringList{"priya@lab.example"});
+        QCOMPARE(problems, QStringList{"card 5 has no name (nobody@void.example)"});
+        QCOMPARE(Card::fromJson(cards[2].toJson()).toJson(), cards[2].toJson());
+        readVcards("not a card", &problems);
+        QCOMPARE(problems.last(), QString("there is no vCard in the file"));
+    }
+
+    void stagedNeverApplied() {
+        Board b;
+        const QStringList before = b.peopleFiles();
+        const QVector<Card> cards{{"Mehmet Yilmaz", {"mehmet@yilmaz.example"}, {}, {}}, {"Jan Smit", {}, {}, {}}, {"Sanne Bakker", {}, {"+31 6 5555 0101"}, {}}};
+        const Result r = b.w().stageImport(cards, "/somewhere/contacts.vcf", Actor{});
+        QCOMPARE(r.status, QString("pending"));
+        QCOMPARE(r.extra["staged"].toInt(), 3);
+        QCOMPARE(r.extra["matched"].toInt(), 2);
+        QCOMPARE(b.peopleFiles(), before);
+        const QVector<Change> waiting = b.w().journal().waiting();
+        QCOMPARE(waiting.size(), 3);
+        QCOMPARE(waiting[0].source.kind, QString("import"));
+        QCOMPARE(waiting[0].source.title, QString("contacts.vcf, 3 people"));
+        QVERIFY(waiting[0].candidates.isEmpty());
+        QCOMPARE(waiting[1].candidates[0].toObject()["id"].toString(), QString("p-j4n5"));
+    }
+
+    // A match adds the card's email and phone to whoever you choose.
+    void matchAddsEmail() {
+        Board b;
+        const QVector<Card> cards{{"Sanne Bakker", {"sanne@acme.example", "sanne@home.example"}, {"+31 6 5555 0101"}, {}}};
+        b.w().stageImport(cards, "contacts.vcf", Actor{});
+        const Change card = b.w().journal().waiting().first();
+        QCOMPARE(card.candidates[0].toObject()["why"].toString(), QString("email"));
+        const Result r = b.w().resolvePending(card.id, "p-7f3k", Actor{}, kToday);
+        QCOMPARE(r.status, QString("applied"));
+        QCOMPARE(r.echo, QString("Added sanne@home.example, +31 6 5555 0101 to Sanne Bakker"));
+        const QString text = b.read("people/sanne-bakker.md");
+        QVERIFY2(text.contains("  - sanne@acme.example\n  - sanne@home.example\n") && text.contains("phones:\n  - +31 6 5555 0101\n"), qPrintable(text));
+        QVERIFY(b.w().journal().waiting().isEmpty());
+        // Her phone, written another way, finds her again.
+        b.w().stageImport({{"S. B.", {}, {"0031 6 5555 0101"}, {}}}, "contacts.vcf", Actor{});
+        const QJsonArray again = b.w().journal().waiting().first().candidates;
+        QCOMPARE(again.size(), 1);
+        QCOMPARE(again[0].toObject()["why"].toString(), QString("phone"));
+    }
+
+    // Shift+A in the window: every card that matched no one, and only those.
+    void addAllNew() {
+        Board b;
+        const QVector<Card> cards{{"Mehmet Yilmaz", {"mehmet@yilmaz.example"}, {}, "Acme"}, {"Jan Smit", {}, {}, {}}, {"Olu Adeyemi", {}, {"+234 803 555 0199"}, {}}};
+        b.w().stageImport(cards, "contacts.vcf", Actor{});
+        Actor window;
+        window.interactive = false;
+        QCOMPARE(b.w().addAllNew(window).status, QString("refused"));
+        const Result r = b.w().addAllNew(Actor{});
+        QCOMPARE(r.status, QString("applied"));
+        QCOMPARE(r.extra["added"].toInt(), 2);
+        const QString mehmet = b.read("people/mehmet-yilmaz.md");
+        QVERIFY2(mehmet.contains("org: o-acme") && mehmet.contains("mehmet@yilmaz.example") && !mehmet.contains("rhythm"), qPrintable(mehmet));
+        QVERIFY(b.read("people/olu-adeyemi.md").contains("+234 803 555 0199"));
+        const QVector<Change> waiting = b.w().journal().waiting();
+        QCOMPARE(waiting.size(), 1);
+        QCOMPARE(waiting[0].call["name"].toString(), QString("Jan Smit"));
+    }
+
+    void thousandCardsUnderASecond() {
+        Board b;
+        QByteArray data;
+        for (int i = 0; i < 1000; ++i)
+            data += QString("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Person %1 Example\r\nEMAIL:p%1@people.example\r\nTEL:+31 20 555 %2\r\nEND:VCARD\r\n")
+                        .arg(i).arg(i, 4, 10, QChar('0')).toUtf8();
+        QElapsedTimer timer;
+        timer.start();
+        QStringList problems;
+        const QVector<Card> cards = readVcards(data, &problems);
+        const Result r = b.w().stageImport(cards, "contacts.vcf", Actor{});
+        const qint64 ms = timer.elapsed();
+        QCOMPARE(r.extra["staged"].toInt(), 1000);
+        QSet<QString> ids;
+        for (const Change &c : b.w().journal().waiting())
+            ids << c.id;
+        QCOMPARE(ids.size(), 1000);
+        QVERIFY2(ms < 1000, qPrintable(QString("%1 ms").arg(ms)));
+        qInfo("1000 cards read and staged in %lld ms", ms);
+    }
+};
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     int failed = 0;
@@ -1713,6 +1843,7 @@ int main(int argc, char **argv) {
     { ShortFormTests t; failed |= QTest::qExec(&t, argc, argv); }
     { AgentTests t; failed |= QTest::qExec(&t, argc, argv); }
     { BackupTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { VcardTests t; failed |= QTest::qExec(&t, argc, argv); }
     return failed;
 }
 

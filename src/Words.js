@@ -194,13 +194,14 @@ function source(group, today) {
     case "typed": return qsTr("typed in Kin, %1").arg(at);
     case "email": return qsTr("%1 read an email, %2").arg(agent(group.actor)).arg(at);
     case "said": return qsTr("you told %1, %2").arg(agent(group.actor)).arg(at);
+    case "import": return qsTr("imported %1, %2").arg(s.ref).arg(at);
     default: return qsTr("%1, %2").arg(group.actor).arg(at);
     }
 }
 
 function icon(group) {
     const kind = group.kind === "job" ? "typed" : (group.source || {}).kind;
-    return kind === "email" ? "mail" : kind === "typed" ? "keyboard" : "prompt";
+    return kind === "email" ? "mail" : kind === "typed" ? "keyboard" : kind === "import" ? "card" : "prompt";
 }
 
 // The words before a row: Logged, Follow-up, Fact, Done, Snoozed…

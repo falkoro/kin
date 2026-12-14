@@ -50,7 +50,7 @@ public:
     QVector<Problem> problems() const;
 
     Resolution resolve(const QString &who, const QString &aboutId = {}) const;
-    QVector<Candidate> similar(const QString &name, const QStringList &emails = {}) const;
+    QVector<Candidate> similar(const QString &name, const QStringList &emails = {}, const QStringList &phones = {}) const;   // by email, phone, then name
     QVector<Owed> owed(QDate today) const;   // open, due on or before today, oldest first
     QVector<Quiet> quiet(QDate today, int limit = 5) const;
     QVector<Hit> search(const QString &text, int limit = 20) const;

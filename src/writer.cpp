@@ -3,6 +3,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QLockFile>
 #include <QRandomGenerator>
 #include <QSaveFile>
@@ -805,6 +806,37 @@ Result Writer::resolvePending(const QString &pending, const QString &choice, con
             return true;
         });
     }
+    if (item->op == "import") {
+        if (choice == "new")
+            return createPerson(item->call, true, item->source, actor, pending);
+        m_vault.refresh();
+        const Record *r = m_vault.byId(choice);
+        if (!r)
+            return {"error", {}, {}, "no one has the id " + choice, {}, {}, {}};
+        const Card card = Card::fromJson(item->call);
+        const QString id = r->id, name = r->name;
+        Change c = start("resolve", actor, item->source, call);
+        c.resolves = pending;
+        return commit(c, [&](Change &c, Files &files, QString *reason) {
+            QString path;
+            PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
+            if (!p)
+                return false;
+            const FrontMatter fm = p->frontMatter();
+            QStringList added;
+            for (const auto &[key, items] : {std::pair{"emails", card.emails}, {"phones", card.phones}}) {
+                QStringList list = fm.list(key);
+                for (const QString &item : items) {
+                    if (!list.contains(item, Qt::CaseInsensitive))
+                        list << item, added << item;
+                }
+                if (list != fm.list(key))
+                    c.edits << at(p->setListKey(key, list), path, id);
+            }
+            c.echo = added.isEmpty() ? "Kept " + name : "Added " + added.join(", ") + " to " + name;
+            return true;
+        });
+    }
     if (item->op == "create_person") {
         if (choice == "new")
             return createPerson(item->call, true, item->source, actor, pending);
@@ -829,6 +861,59 @@ Result Writer::resolvePending(const QString &pending, const QString &choice, con
         payload.remove("confirm_new");
     }
     return recordImpl(payload, actor, today, pending);
+}
+
+Result Writer::stageImport(const QVector<Card> &cards, const QString &file, const Actor &actor) {
+    if (cards.isEmpty())
+        return {"error", {}, {}, "there are no cards to import", {}, {}, {}};
+    QLockFile lock(m_lockPath);
+    if (!lock.tryLock(10000))
+        return {"failed", {}, {}, "another write held Kin's folder for 10 seconds; nothing was changed", {}, {}, {}};
+    m_vault.refresh();
+    const QString name = QFileInfo(file).fileName().isEmpty() ? QString("contacts.vcf") : QFileInfo(file).fileName();
+    const QDateTime now = QDateTime::currentDateTime();
+    const Source source{"import", {}, name, QString("%1, %2 %3").arg(name).arg(cards.size()).arg(cards.size() == 1 ? "person" : "people"),
+                        now.toOffsetFromUtc(now.offsetFromUtc()).toString(Qt::ISODate)};
+    QSet<QString> ids;
+    int matched = 0;
+    for (const Card &card : cards) {
+        // Ids carry the second and four random letters; a thousand cards in
+        // one second would share some, so draw again until each is new.
+        Change c = start("import", actor, source, card.toJson());
+        while (ids.contains(c.id))
+            c = start("import", actor, source, card.toJson());
+        ids << c.id;
+        const QVector<Candidate> found = m_vault.similar(card.name, card.emails, card.phones);
+        matched += found.isEmpty() ? 0 : 1;
+        c.status = "pending";
+        c.candidates = candidatesJson(found, m_vault);
+        c.echo = "Add " + card.name + " from " + name + "?";
+        QString error;
+        if (!m_journal.append(c, &error))
+            return {"failed", {}, {}, error, {}, {}, {}};
+    }
+    const int staged = int(cards.size());
+    return {"pending", {}, QString("%1 from %2 to review, %3 matching someone in Kin").arg(staged).arg(name).arg(matched), {}, {}, {},
+            QJsonObject{{"staged", staged}, {"matched", matched}}};
+}
+
+Result Writer::addAllNew(const Actor &actor) {
+    if (!actor.interactive)
+        return refuse("add_new", {}, "Nothing saved: new people from an import wait for you to add them in Kin.", {}, actor);
+    int added = 0;
+    QStringList problems;
+    for (const Change &c : m_journal.waiting()) {
+        if (c.op != "import" || !c.candidates.isEmpty())
+            continue;
+        const Result r = createPerson(c.call, true, c.source, actor, c.id);
+        if (r.status == "applied")
+            ++added;
+        else
+            problems << c.call["name"].toString() + ": " + r.reason;
+    }
+    Result r{"applied", {}, QString("Added %1 new %2").arg(added).arg(added == 1 ? "person" : "people"), problems.join("; "), {}, {}, {}};
+    r.extra = QJsonObject{{"added", added}};
+    return r;
 }
 
 Result Writer::undo(const QString &changeId, int edit, const Actor &actor, bool restoreAnyway) {

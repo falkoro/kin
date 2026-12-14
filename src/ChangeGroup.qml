@@ -11,11 +11,16 @@ ColumnLayout {
     property int selected: -2        // the selected row; -1 the whole group, -2 none
     property bool undoAll: true
     property bool wide: false        // Changes: a column for whose record it is, the line's own words
+    property int step: 0             // an import: the card shown
     signal pick(int row)
     signal openPerson(string id)
 
     readonly property var items: group.items || []
     readonly property bool waiting: group.kind === "waiting"
+    readonly property bool imported: group.kind === "import"
+    readonly property var cards: (group.cards || []).filter(c => c.waiting)
+    readonly property var card: cards.length ? cards[Math.min(step, cards.length - 1)] : null
+    readonly property int fresh: cards.filter(c => c.candidates.length === 0).length
     readonly property bool job: group.kind === "job"
     readonly property var jobInfo: group.job || ({})
 
@@ -84,7 +89,7 @@ ColumnLayout {
             elide: Text.ElideRight
         }
         Row {
-            visible: block.waiting
+            visible: block.waiting || block.card !== null
             spacing: 8
             Rectangle { width: 7; height: 7; color: theme.marker; anchors.verticalCenter: parent.verticalCenter }
             Label { text: qsTr("waiting for you"); color: theme.text; font.pixelSize: theme.textSize + 1 }
@@ -99,6 +104,8 @@ ColumnLayout {
         visible: text !== ""
         text: {
             const s = block.group.source || {};
+            if (block.imported)
+                return qsTr("%Ln people from %1", "", block.cards.length).arg(block.group.file);
             if (block.group.sentence)
                 return qsTr("“%1”").arg(block.group.sentence);
             if (s.title)
@@ -111,6 +118,17 @@ ColumnLayout {
         lineHeight: 1.15
     }
 
+    // An import: one card at a time, with who in Kin it may be.
+    Label {
+        Layout.fillWidth: true
+        visible: block.card !== null && !block.wide
+        text: block.card ? qsTr("Card %1 of %2: %3").arg(Math.min(block.step, block.cards.length - 1) + 1).arg(block.cards.length)
+                               .arg([block.card.name].concat(block.card.emails, block.card.phones).join(" · ")) : ""
+        color: theme.text
+        font.pixelSize: theme.textSize + 2
+        elide: Text.ElideRight
+    }
+
     // Waiting: which person was meant. Nothing is written until you choose.
     Label {
         Layout.fillWidth: true
@@ -121,7 +139,8 @@ ColumnLayout {
         wrapMode: Text.Wrap
     }
     Repeater {
-        model: block.waiting && !block.wide ? (block.group.candidates || []).concat([{ id: "", name: qsTr("New person"), why: "" }]) : []
+        model: block.wide ? [] : block.waiting ? (block.group.candidates || []).concat([{ id: "", name: qsTr("New person"), why: "" }])
+               : block.card ? block.card.candidates.concat([{ id: "", name: qsTr("New person"), why: "" }]) : []
         delegate: ColumnLayout {
             required property var modelData
             required property int index
@@ -147,13 +166,55 @@ ColumnLayout {
                 }
                 Label {
                     Layout.fillWidth: true
-                    text: modelData.id === "" ? qsTr("adds a person called %1").arg(block.group.who || "")
+                    text: modelData.id === "" ? qsTr("adds a person called %1").arg(block.card ? block.card.name : block.group.who || "")
+                          : block.card ? qsTr("adds what the card has to %1").arg(modelData.name)
                           : modelData.org ? qsTr("%1 at %2").arg(Words.kind(modelData.kind, backend.kinds)).arg(modelData.org)
                           : Words.kind(modelData.kind, backend.kinds)
                     color: theme.secondary
                     font.pixelSize: theme.textSize + 1
                     elide: Text.ElideRight
                 }
+            }
+        }
+    }
+
+    // The keys for the rest of an import.
+    Label {
+        Layout.fillWidth: true
+        visible: block.card !== null && !block.wide
+        text: block.fresh > 0 ? qsTr("Enter: next card · Shift+A: add the %Ln who match no one", "", block.fresh) : qsTr("Enter: next card")
+        color: theme.secondary
+        font.pixelSize: theme.textSize + 1
+        wrapMode: Text.Wrap
+    }
+
+    // On Changes, an import is one row: how many cards, how many still wait.
+    Rectangle {
+        visible: block.imported && block.wide
+        Layout.fillWidth: true
+        implicitHeight: importRow.implicitHeight + 16
+        color: "transparent"
+        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: theme.rule }
+        RowLayout {
+            id: importRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            spacing: 12
+            Label { Layout.preferredWidth: 100; text: qsTr("Import"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("%Ln cards", "", (block.group.cards || []).length)
+                color: theme.bright
+                font.pixelSize: theme.textSize + 2
+                elide: Text.ElideRight
+            }
+            Label {
+                text: block.cards.length ? qsTr("%Ln waiting on Today", "", block.cards.length) : qsTr("all chosen")
+                color: theme.secondary
+                font.pixelSize: theme.textSize + 1
             }
         }
     }

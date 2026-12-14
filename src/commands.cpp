@@ -252,6 +252,13 @@ const QHash<QString, Handler> &table() {
         {"choose", [](const QJsonObject &a, Context &c) {
              return fromResult(c.writer.resolvePending(str(a, "pending"), str(a, "choice"), c.actor, c.today));
          }},
+        {"import", [](const QJsonObject &a, Context &c) {
+             QVector<Card> cards;
+             for (const QJsonValue &v : a["cards"].toArray())
+                 cards << Card::fromJson(v.toObject());
+             return fromResult(c.writer.stageImport(cards, str(a, "file"), c.actor));
+         }},
+        {"add-new", [](const QJsonObject &, Context &c) { return fromResult(c.writer.addAllNew(c.actor)); }},
         {"seen", [](const QJsonObject &, Context &c) { return fromResult(c.writer.markSeen(c.actor)); }},
         {"undo", [](const QJsonObject &a, Context &c) {
              const int edit = a.contains("edit") ? a["edit"].toVariant().toInt() : -1;

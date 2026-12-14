@@ -501,6 +501,78 @@ class Skill(Base):
         self.assertEqual(result["link"], "")
 
 
+VCF = """BEGIN:VCARD
+VERSION:3.0
+FN:Mehmet Yilmaz
+EMAIL;TYPE=work:mehmet@yilmaz.example
+TEL:+31 6 5555 0199
+ORG:Yilmaz Bouw;Sales
+END:VCARD
+BEGIN:VCARD
+VERSION:2.1
+N:Bakker;Sanne;;;
+EMAIL;INTERNET:SANNE@acme.example
+TEL;CELL:+31 6 5555 0101
+END:VCARD
+BEGIN:VCARD
+VERSION:4.0
+FN:Jan Smit
+TEL;VALUE=uri:tel:+31-20-555-0123
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+EMAIL:nobody@nowhere.example
+END:VCARD
+"""
+
+
+class Import(Base):
+    def test_import_vcard_cli(self):
+        vcf = self.home / "contacts.vcf"
+        vcf.write_text(VCF)
+        before = {p.name: p.read_text() for p in (self.folder / "people").iterdir()}
+        r = self.kin("import", "vcard", str(vcf), "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("card 4 has no name (nobody@nowhere.example)", r.stderr)
+        result = json.loads(r.stdout)
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual((result["staged"], result["matched"]), (3, 2))
+        # Staged only: not one file in the folder changed.
+        self.assertEqual({p.name: p.read_text() for p in (self.folder / "people").iterdir()}, before)
+
+        waiting = self.ok("today")["waiting"]
+        self.assertEqual([c["source"]["kind"] for c in waiting], ["import"] * 3)
+        sanne = next(c for c in waiting if c["call"]["name"] == "Sanne Bakker")
+        self.assertEqual(sanne["candidates"][0]["id"], "p-7f3k")
+
+        # Choosing Sanne adds her phone, and her email only once.
+        self.ok("choose", sanne["id"], "p-7f3k")
+        text = (self.folder / "people/sanne-bakker.md").read_text()
+        self.assertIn("+31 6 5555 0101", text)
+        self.assertEqual(text.lower().count("sanne@acme.example"), 1)
+
+        # add-new makes Mehmet, and leaves Jan Smit waiting for a choice.
+        added = self.ok("add-new")
+        self.assertEqual(added["added"], 1)
+        mehmet = (self.folder / "people/mehmet-yilmaz.md").read_text()
+        self.assertIn("mehmet@yilmaz.example", mehmet)
+        self.assertTrue((self.folder / "orgs/yilmaz-bouw.md").exists())
+        left = self.ok("today")["waiting"]
+        self.assertEqual([c["call"]["name"] for c in left], ["Jan Smit"])
+
+    def test_import_vcard_problems(self):
+        empty = self.home / "empty.vcf"
+        empty.write_text("not a card\n")
+        r = self.kin("import", "vcard", str(empty))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("there is no vCard in the file", r.stderr)
+        r = self.kin("import", "vcard", str(self.home / "missing.vcf"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("missing.vcf", r.stderr)
+        r = self.kin("import", "csv", str(empty))
+        self.assertEqual(r.returncode, 1)
+
+
 class Board(Base):
     """tests/fixtures/board: the made-up people the window's looks and the
     measured agent runs start from, as of Mon 14 Dec 2026 09:12."""

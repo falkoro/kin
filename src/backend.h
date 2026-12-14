@@ -13,6 +13,8 @@
 
 #include "dispatch.h"
 
+class FilePicker;
+
 // The window's state and actions. Every command goes through Dispatch, on the
 // local folder or the server, on one worker thread so the window never waits;
 // after each action the lists are fetched again.
@@ -51,6 +53,7 @@ public:
     Backend(Dispatch dispatch, const QString &stateDir, const QString &privateDir, QDate today, const QString &kin,
             QObject *parent = nullptr);
     ~Backend() override;
+    void setPicker(FilePicker *picker);   // tests swap the portal for a fake
     void setOpener(const QString &command) { m_opener = command; }   // tests; default omarchy-launch-editor, else xdg-open
     // Tests: the job runner inherits this process's environment, so a test
     // swaps it for a fake rather than reach the real queue.
@@ -98,6 +101,9 @@ public:
     Q_INVOKABLE void clearTheDeck(bool drop);
     Q_INVOKABLE void choose(const QString &pending, int index);   // a candidate, or past them a new person
     Q_INVOKABLE void dropPending(const QString &pending);
+    Q_INVOKABLE void importContacts();                // asks the desktop for a .vcf
+    Q_INVOKABLE void importFile(const QString &path);
+    Q_INVOKABLE void addAllNew();                     // every imported card that matched no one
     Q_INVOKABLE void undo(const QString &change, int edit = -1);
     Q_INVOKABLE void undoAll(const QStringList &changes);
     Q_INVOKABLE void undoLast();
@@ -139,6 +145,7 @@ private:
 
     std::unique_ptr<Dispatch> m_dispatch;
     QThreadPool m_pool;
+    FilePicker *m_picker = nullptr;
     QString m_stateDir, m_privateDir, m_kin, m_runner, m_opener, m_openId, m_openName, m_query, m_seenAt, m_notice, m_problem, m_newest;
     QDate m_today;
     QVariantList m_owed, m_quiet, m_review, m_people, m_kinds, m_found, m_changes, m_agentGroups;

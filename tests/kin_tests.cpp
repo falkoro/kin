@@ -17,6 +17,7 @@
 
 #include "backend.h"
 #include "dispatch.h"
+#include "filepicker.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -268,6 +269,14 @@ struct Served {
         server.terminate();
         server.waitForFinished(5000);
     }
+};
+
+// The desktop's file chooser, answered by the test.
+class FakePicker : public FilePicker {
+public:
+    using FilePicker::FilePicker;
+    int opened = 0;
+    void openContacts() override { ++opened; }
 };
 
 // Main.qml on a backend, failing on any QML warning.
@@ -1032,6 +1041,44 @@ private slots:
         QVERIFY(more->y() + more->height() <= more->parentItem()->height());
         o.w->window->resize(1440, 1400);
         QTRY_VERIFY(!more->isVisible());
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    // i asks the desktop for a .vcf; its cards wait in To review as one
+    // group, and Shift+A adds those that matched no one.
+    void importIsOneGroup() {
+        Open o;
+        auto *picker = new FakePicker;
+        o.board.backend->setPicker(picker);
+        QVERIFY(o.start());
+        o.key(Qt::Key_C);
+        o.key(Qt::Key_I);
+        QCOMPARE(picker->opened, 1);
+        QCOMPARE(o.page(), 0);
+        const QString vcf = o.dir.path() + "/contacts.vcf";
+        QVERIFY(write(vcf, "BEGIN:VCARD\nVERSION:3.0\nFN:Mehmet Yilmaz\nEMAIL:mehmet@yilmaz.example\nEND:VCARD\n"
+                           "BEGIN:VCARD\nVERSION:3.0\nFN:Ingrid Holm\nEND:VCARD\n"
+                           "BEGIN:VCARD\nVERSION:3.0\nFN:Jan Smit\nEND:VCARD\n"));
+        emit picker->openSelected(QUrl::fromLocalFile(vcf));
+        const auto cards = [&] {
+            QVariantList waiting;
+            for (const QVariant &g : o.board.backend->review()) {
+                for (const QVariant &c : g.toMap()["cards"].toList())
+                    if (c.toMap()["waiting"].toBool())
+                        waiting << c;
+            }
+            return waiting;
+        };
+        QTRY_COMPARE(cards().size(), 3);
+        const QVariantList review = o.board.backend->review();
+        QCOMPARE(std::count_if(review.cbegin(), review.cend(), [](const QVariant &g) { return g.toMap()["kind"] == "import"; }), 1);
+        QVERIFY(!QFile::exists(o.board.folder + "/people/mehmet-yilmaz.md"));
+
+        o.key(Qt::Key_A, Qt::ShiftModifier);
+        QTRY_COMPARE(cards().size(), 1);
+        QCOMPARE(cards()[0].toMap()["name"].toString(), QString("Jan Smit"));
+        QVERIFY(QFile::exists(o.board.folder + "/people/mehmet-yilmaz.md"));
+        QVERIFY(QFile::exists(o.board.folder + "/people/ingrid-holm.md"));
         QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
     }
 

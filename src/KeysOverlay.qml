@@ -22,6 +22,7 @@ Popup {
             ["Space", qsTr("Tell Kin what happened")], ["Esc", qsTr("Leave the line, or go back")],
             ["/", qsTr("Search people")], ["t  p  c", qsTr("Today, People, Changes")],
             ["Ctrl+Z", qsTr("Undo your last action")], ["Ctrl+Shift+Z", qsTr("Redo")],
+            ["i", qsTr("Import contacts from a .vcf file")],
             ["?", qsTr("Show or hide the shortcuts")], ["Q", qsTr("Quit")]] },
         { title: qsTr("Owed, Going quiet, People"), keys: [
             ["↑  ↓", qsTr("Move")], ["←  →", qsTr("Between Today's columns")], ["↵", qsTr("Open their page")],
@@ -30,6 +31,7 @@ Popup {
             ["x", qsTr("Clear the deck of late items")], ["Tab", qsTr("Next kind of person")]] },
         { title: qsTr("To review, Changes, a person"), keys: [
             ["1  2  3", qsTr("Choose who a sentence meant")], ["Del", qsTr("Drop a waiting sentence")],
+            ["↵  Shift+A", qsTr("Next imported card; add everyone new")],
             ["u", qsTr("Undo the selected change")], ["Shift+U", qsTr("Undo all from that sentence or email")],
             ["o", qsTr("Open where it came from")], ["e", qsTr("Edit their file")],
             ["Shift+E", qsTr("Edit the private facts")], ["m", qsTr("Merge with another person")],

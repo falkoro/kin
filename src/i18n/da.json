@@ -2,6 +2,7 @@
   "%1 The server's nightly backups keep them until %2.": "%1 Serverens natlige backup gemmer dem indtil %2.",
   "%1 and %2": "%1 og %2",
   "%1 at %2": "%1 hos %2",
+  "%1 has no contact cards Kin can read.": "%1 har ingen kontaktkort, Kin kan læse.",
   "%1 is working on it…": "%1 arbejder på det…",
   "%1 on %2": "%1 – %2",
   "%1 read an email, %2": "%1 læste en mail, %2",
@@ -15,6 +16,14 @@
   "%1, today": "%1, i dag",
   "%1: %2": "%1: %2",
   "%1: %2 <font color=\"%4\">(was %3)</font>": "%1: %2 <font color=\"%4\">(var %3)</font>",
+  "%Ln cards": {
+    "one": "%Ln kort",
+    "other": "%Ln kort"
+  },
+  "%Ln cards without a name were left out.": {
+    "one": "%Ln kort uden navn blev sprunget over.",
+    "other": "%Ln kort uden navn blev sprunget over."
+  },
   "%Ln changes": {
     "one": "%Ln ændring",
     "other": "%Ln ændringer"
@@ -63,6 +72,10 @@
     "one": "%Ln person",
     "other": "%Ln personer"
   },
+  "%Ln people from %1": {
+    "one": "%Ln person fra %1",
+    "other": "%Ln personer fra %1"
+  },
   "%Ln people in %1": {
     "one": "%Ln person i %1",
     "other": "%Ln personer i %1"
@@ -74,6 +87,10 @@
   "%Ln waiting": {
     "one": "%Ln venter",
     "other": "%Ln venter"
+  },
+  "%Ln waiting on Today": {
+    "one": "%Ln venter i I dag",
+    "other": "%Ln venter i I dag"
   },
   "%Ln weeks": {
     "one": "%Ln uge",
@@ -95,6 +112,7 @@
   "After": "Efter",
   "Agents can read everything here except locked facts. What an agent reads goes to its model provider.": "Agenter kan læse alt her undtagen låste oplysninger. Det en agent læser, sendes til dens modeludbyder.",
   "All": "Alle",
+  "All files": "Alle filer",
   "Before": "Før",
   "Before: %1": "Før: %1",
   "Between Today's columns": "Skift kolonne under I dag",
@@ -103,6 +121,7 @@
   "Can't reach Kin at %1.": "Kan ikke nå Kin på %1.",
   "Can't write the job in %1.": "Kan ikke skrive jobbet i %1.",
   "Cancel": "Annuller",
+  "Card %1 of %2: %3": "Kort %1 af %2: %3",
   "Changes": "Ændringer",
   "Choose who a sentence meant": "Vælg hvem en sætning handler om",
   "Chosen": "Valgt",
@@ -116,8 +135,11 @@
   "Coffee with %1": "Kaffe med %1",
   "Coffee.": "Kaffe.",
   "Collaborators": "Partnere",
+  "Contact cards": "Kontaktkort",
   "Copied %1.": "Kopierede %1.",
   "Copied %1. Set edit under [server] in kin.toml to open it from here.": "Kopierede %1. Sæt edit under [server] i kin.toml for at åbne den herfra.",
+  "Could not listen for the portal file picker response.": "Kunne ikke lytte efter svaret fra portalens filvælger.",
+  "Couldn't read %1.": "Kunne ikke læse %1.",
   "Couldn't start %1.": "Kunne ikke starte %1.",
   "Done": "Klaret",
   "Drop a waiting sentence": "Fjern en ventende sætning",
@@ -128,6 +150,11 @@
   "Email": "E-mail",
   "Email from %1": "Mail fra %1",
   "Email to %1": "Mail til %1",
+  "Enter: next card": "Enter: næste kort",
+  "Enter: next card · Shift+A: add the %Ln who match no one": {
+    "one": "Enter: næste kort · Shift+A: tilføj den ene, der ikke passer med nogen",
+    "other": "Enter: næste kort · Shift+A: tilføj de %Ln, der ikke passer med nogen"
+  },
   "Everywhere": "Overalt",
   "Fact": "Oplysning",
   "Facts": "Oplysninger",
@@ -142,6 +169,9 @@
   "Friends": "Venner",
   "Goes to %1": "Går til %1",
   "Going quiet": "Bliver stille",
+  "Import": "Import",
+  "Import Contacts": "Importér kontakter",
+  "Import contacts from a .vcf file": "Importér kontakter fra en .vcf-fil",
   "In %1": "I %1",
   "In %1, under %2": "I %1, under %2",
   "Journal": "Logbog",
@@ -180,6 +210,7 @@
   "New person": "Ny person",
   "Next": "Næste",
   "Next follow-up": "Næste opfølgning",
+  "Next imported card; add everyone new": "Næste importerede kort; tilføj alle nye",
   "Next kind of person": "Næste type person",
   "No agent: only the short form works": "Ingen agent: kun kortformen virker",
   "Nobody found.": "Ingen fundet.",
@@ -195,6 +226,7 @@
   "Nothing written yet.": "Intet skrevet endnu.",
   "Nothing yet.": "Intet endnu.",
   "Offline": "Offline",
+  "Open": "Åbn",
   "Open %1": "Åbn %1",
   "Open their page": "Åbn siden",
   "Open where it came from": "Åbn der hvor det kom fra",
@@ -222,8 +254,10 @@
   "Tell Kin what happened with %1…": "Fortæl Kin hvad der skete med %1…",
   "Tell Kin what happened…": "Fortæl Kin hvad der skete…",
   "That line was edited since Kin wrote it.": "Linjen er ændret siden Kin skrev den.",
+  "The XDG desktop portal file chooser is not available.": "XDG-skrivebordsportalens filvælger er ikke tilgængelig.",
   "The agent's call, the part that made this change": "Agentens kald, den del der lavede ændringen",
   "The old line": "Den gamle linje",
+  "The portal file picker failed: %1": "Portalens filvælger fejlede: %1",
   "Their file, every line about them and their private facts are taken out of Kin, and this can't be undone.": "Personens fil, hver linje om personen og de private oplysninger fjernes fra Kin, og det kan ikke fortrydes.",
   "Their lines, facts and private facts move here, and their file goes. Undo puts them back.": "Personens linjer, oplysninger og private oplysninger flyttes hertil, og filen slettes. Fortryd sætter det hele tilbage.",
   "Timeline": "Tidslinje",
@@ -249,6 +283,8 @@
   "You looked up to here, %1": "Du har kigget hertil, %1",
   "Yours, in %1": "Din linje i %1",
   "adds a person called %1": "tilføjer en person ved navn %1",
+  "adds what the card has to %1": "føjer kortets oplysninger til %1",
+  "all chosen": "alle valgt",
   "back": "tilbage",
   "by %1, %2": "af %1, %2",
   "by the sentence or email that started them": "efter sætningen eller mailen der startede dem",
@@ -282,6 +318,7 @@
   "from a note": "fra en note",
   "from an email": "fra en mail",
   "imported": "importeret",
+  "imported %1, %2": "importerede %1, %2",
   "lead": "kundeemne",
   "maintainer": "vedligeholder",
   "mark all seen": "marker alt som set",

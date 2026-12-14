@@ -41,12 +41,32 @@ Item {
         return t;
     }
     readonly property var target: targets.length ? targets[Math.min(rsel, targets.length - 1)] : null
-    readonly property var waitingGroup: {
-        if (target && backend.review[target.g].kind === "waiting")
-            return backend.review[target.g];
-        return backend.review.find(g => g.kind === "waiting") || null;
+    // The card an import shows; Enter moves on to the next.
+    property int step: 0
+    // What the number keys choose for: a waiting sentence, or an import's card.
+    function asWaiting(g) {
+        if (g.kind === "waiting")
+            return g;
+        const cards = g.kind === "import" ? g.cards.filter(c => c.waiting) : [];
+        if (!cards.length)
+            return null;
+        const c = cards[Math.min(step, cards.length - 1)];
+        return { pending: c.pending, candidates: c.candidates };
     }
-    readonly property int waitingCount: backend.review.filter(g => g.kind === "waiting").length
+    readonly property var waitingGroup: {
+        const selected = target ? asWaiting(backend.review[target.g]) : null;
+        if (selected)
+            return selected;
+        for (const g of backend.review) {
+            const w = asWaiting(g);
+            if (w)
+                return w;
+        }
+        return null;
+    }
+    readonly property var importGroup: backend.review.find(g => g.kind === "import") || null
+    readonly property int freshCards: importGroup ? importGroup.cards.filter(c => c.waiting && c.candidates.length === 0).length : 0
+    readonly property int waitingCount: backend.review.reduce((n, g) => n + (g.kind === "waiting" ? 1 : g.kind === "import" ? g.cards.length : 0), 0)
     readonly property int changeCount: backend.review.reduce((n, g) => n + (g.kind === "changes" ? g.items.filter(i => i.kind !== "refused").length : 0), 0)
 
     readonly property var selOwed: !inReview && sel < owed.length ? owed[sel] : null
@@ -75,6 +95,8 @@ Item {
         onActivated: {
             if (page.inReview && page.target && backend.review[page.target.g].kind === "job")
                 page.putBack(backend.review[page.target.g].sentence);
+            else if (page.inReview && page.target && backend.review[page.target.g].kind === "import")
+                page.step = (page.step + 1) % Math.max(1, page.importGroup.cards.length);
             else if (page.selOwed)
                 page.open(page.selOwed.person.id);
             else if (page.selQuiet)
@@ -99,6 +121,7 @@ Item {
         onActivated: backend.choose(page.waitingGroup.pending, 2)
     }
     Shortcut { sequence: "Del"; enabled: page.active && page.waitingGroup !== null; onActivated: backend.dropPending(page.waitingGroup.pending) }
+    Shortcut { sequence: "Shift+A"; enabled: page.active && page.freshCards > 0; onActivated: backend.addAllNew() }
     Shortcut {
         sequence: "U"
         enabled: page.active && page.target !== null && page.target.i >= 0
@@ -338,6 +361,7 @@ Item {
                                 opacity: index < reviewList.shown ? 1 : 0
                                 enabled: index < reviewList.shown
                                 group: modelData
+                                step: page.step
                                 selected: page.inReview && page.target && page.target.g === index ? page.target.i : -2
                                 onPick: row => {
                                     page.inReview = true;

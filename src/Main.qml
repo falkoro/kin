@@ -68,6 +68,8 @@ ApplicationWindow {
     Shortcut { sequence: "P"; enabled: win.keys; onActivated: win.show(1) }
     Shortcut { sequence: "C"; enabled: win.keys; onActivated: win.show(2) }
     Shortcut { sequence: "/"; enabled: win.keys; onActivated: { win.show(1); people.focusSearch(); } }
+    // An import lands in Today's To review, so that is where it opens.
+    Shortcut { sequence: "I"; enabled: win.keys; onActivated: { win.show(0); backend.importContacts(); } }
     Shortcut { sequence: "Ctrl+Z"; enabled: win.keys && backend.canUndo; onActivated: backend.undoLast() }
     Shortcut { sequence: "Ctrl+Shift+Z"; enabled: win.keys && backend.canRedo; onActivated: backend.redo() }
 

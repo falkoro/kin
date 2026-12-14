@@ -153,6 +153,26 @@ for each edited line its file, id, and text before and after.
 - **Seen** marks the changes you have looked at, so the window can show what
   agents did since.
 
+## Importing contacts
+
+`kin import vcard <file.vcf>` (or `i` in the window) reads a vCard file:
+versions 2.1, 3.0 and 4.0, folded lines, quoted-printable and other
+character sets, as phones and webmail export them. It takes each card's
+name (`FN`, or `N` put together), emails, phones and organisation.
+
+- The file is read on the client. Only the cards go to Kin, so a server
+  never opens a file on anyone's computer.
+- Nothing is written. Each card waits for a choice, with the people it may
+  be: by email first, then phone (`+31 6…` and `06…` are the same number),
+  then the whole name.
+- Choosing someone adds the card's emails and phones they don't have yet.
+  Choosing "New person" makes one, without a rhythm.
+- `kin add-new` (Shift+A in the window) adds every card that matched no
+  one. The rest still wait, since only you can say who they are.
+- In the window the import is one group in To review, "212 people from
+  contacts.vcf", a card at a time; Enter moves to the next card.
+- Each choice is its own change, so it can be undone like any other.
+
 ## Commands
 
 The CLI is the API. Every command takes `--json`. The rule for exit codes:
@@ -164,7 +184,7 @@ The CLI is the API. Every command takes `--json`. The rule for exit codes:
 
 | Read | Write | Upkeep |
 |---|---|---|
-| `today`, `due`, `quiet`, `who`, `show`, `search`, `people`, `changes` | `record`, `log`, `follow-up`, `fact`, `done`, `snooze`, `not-now`, `drop-rhythm`, `clear-deck`, `new`, `choose`, `seen` | `undo`, `merge`, `forget`, `lint` |
+| `today`, `due`, `quiet`, `who`, `show`, `search`, `people`, `changes` | `record`, `log`, `follow-up`, `fact`, `done`, `snooze`, `not-now`, `drop-rhythm`, `clear-deck`, `new`, `choose`, `seen`, `import`, `add-new` | `undo`, `merge`, `forget`, `lint` |
 
 `kin --help` lists them with their arguments.
 

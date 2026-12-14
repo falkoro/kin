@@ -5,6 +5,7 @@
 
 #include "journal.h"
 #include "vault.h"
+#include "vcard.h"
 
 struct Actor {
     QString client = "cli", device;   // "claude-code", "laptop"; device "" in local mode
@@ -46,6 +47,11 @@ public:
 
     Result record(const QJsonObject &payload, const Actor &, QDate today);
     Result resolvePending(const QString &pending, const QString &choice, const Actor &, QDate today);   // choice: id, "new" or "drop"
+
+    // An import writes nothing: each card waits as a choice (someone it
+    // matched, or a new person) under one source, "contacts.vcf, 212 people".
+    Result stageImport(const QVector<Card> &cards, const QString &file, const Actor &);
+    Result addAllNew(const Actor &);   // every waiting card that matched no one becomes a new person
 
     // edit -1 = the whole change; change "" = the latest applied change that isn't undone.
     Result undo(const QString &change, int edit, const Actor &, bool restoreAnyway = false);

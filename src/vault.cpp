@@ -417,13 +417,21 @@ Resolution Vault::resolve(const QString &whoText, const QString &aboutId) const 
     return finish(found, false);
 }
 
-QVector<Candidate> Vault::similar(const QString &name, const QStringList &emails) const {
+QVector<Candidate> Vault::similar(const QString &name, const QStringList &emails, const QStringList &phones) const {
     QVector<Candidate> out;
     for (const Record &r : m_records) {
         if (std::any_of(emails.begin(), emails.end(), [&](const QString &e) {
                 return std::any_of(r.emails.begin(), r.emails.end(), [&](const QString &x) { return x.compare(e, Qt::CaseInsensitive) == 0; });
             })) {
             out << Candidate{&r, "email"};
+        }
+    }
+    for (const Record &r : m_records) {
+        if (!std::any_of(out.begin(), out.end(), [&](const Candidate &c) { return c.record == &r; })
+            && std::any_of(phones.begin(), phones.end(), [&](const QString &p) {
+                   return std::any_of(r.phones.begin(), r.phones.end(), [&](const QString &x) { return samePhone(x, p); });
+               })) {
+            out << Candidate{&r, "phone"};
         }
     }
     QVector<const Record *> pool;

@@ -221,6 +221,26 @@ class ServerTests(Served):
         self.assertIn("Talked through the server.", (self.folder / "people/jan-smit.md").read_text())
         self.assertFalse((self.home / "no-folder-here").exists())
 
+    def test_import_through_server(self):
+        # The client reads the file; the server is only sent the cards.
+        env = self.client_env()
+        vcf = self.home / "contacts.vcf"
+        vcf.write_text("BEGIN:VCARD\nVERSION:3.0\nFN:Mehmet Yilmaz\nEMAIL:mehmet@yilmaz.example\nEND:VCARD\n"
+                       "BEGIN:VCARD\nVERSION:3.0\nFN:Jan Smit\nEND:VCARD\n")
+        r = subprocess.run([KIN, "import", "vcard", str(vcf), "--json"], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        result = json.loads(r.stdout)
+        self.assertEqual((result["staged"], result["matched"]), (2, 1))
+        status, today = self.api("today")
+        self.assertEqual(status, 200)
+        waiting = [c for c in today["waiting"] if c["source"]["kind"] == "import"]
+        self.assertEqual(sorted(c["call"]["name"] for c in waiting), ["Jan Smit", "Mehmet Yilmaz"])
+        self.assertFalse((self.folder / "people/mehmet-yilmaz.md").exists())
+        r = subprocess.run([KIN, "add-new", "--json"], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["added"], 1)
+        self.assertTrue((self.folder / "people/mehmet-yilmaz.md").exists())
+
     def test_tell_through_server(self):
         env = self.client_env()
         agent = pathlib.Path(__file__).resolve().parent / "fake_agent.py"

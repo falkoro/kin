@@ -8,6 +8,7 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QThread>
@@ -45,6 +46,8 @@ const char *usage =
     "  kin clear-deck [--drop]             move late follow-ups to next Monday, or drop them\n"
     "  kin new <name> [--kind K] [--org O] [--email E] [--yes]\n"
     "  kin choose <pending> <person|new|drop>\n"
+    "  kin import vcard <file.vcf>         each card waits in To review as a choice\n"
+    "  kin add-new                         every imported card that matched no one becomes a person\n"
     "  kin seen                            mark To review as read\n"
     "  kin undo [change] [--edit N] [--restore-anyway]\n"
     "  kin merge <keep> <gone>\n"
@@ -78,7 +81,7 @@ const QHash<QString, QStringList> &positionals() {
         {"follow-up", {"person", "when", "what..."}}, {"fact", {"person", "key", "value..."}},
         {"done", {"person", "line..."}}, {"snooze", {"person", "line..."}}, {"not-now", {"person..."}},
         {"drop-rhythm", {"person..."}}, {"clear-deck", {}}, {"new", {"name..."}}, {"choose", {"pending", "choice"}},
-        {"seen", {}}, {"undo", {"change?"}}, {"changes", {}}, {"merge", {"keep", "gone"}}, {"forget", {"person..."}},
+        {"add-new", {}}, {"seen", {}}, {"undo", {"change?"}}, {"changes", {}}, {"merge", {"keep", "gone"}}, {"forget", {"person..."}},
         {"lint", {}},
     };
     return p;
@@ -393,6 +396,33 @@ int tellCommand(Dispatch &dispatch, const QStringList &args) {
     }
 }
 
+// The file is read here, on the client: only the cards go to Kin, so a
+// server never opens a file.
+int importCommand(Dispatch &dispatch, const QStringList &args) {
+    const bool json = args.contains("--json");
+    QStringList rest = args;
+    rest.removeAll("--json");
+    if (rest.size() != 2 || rest[0] != "vcard")
+        return fail("kin import takes vcard <file.vcf>");
+    QFile file(rest[1]);
+    if (!file.open(QIODevice::ReadOnly))
+        return fail("can't read " + rest[1] + ": " + file.errorString());
+    QStringList problems;
+    const QVector<Card> cards = readVcards(file.readAll(), &problems);
+    for (const QString &problem : std::as_const(problems))
+        fail(problem);
+    if (cards.isEmpty())
+        return 1;
+    QJsonArray list;
+    for (const Card &c : cards)
+        list << c.toJson();
+    const CommandResult r = dispatch.call("import", {{"cards", list}, {"file", QFileInfo(rest[1]).fileName()}});
+    if (!r.error.isEmpty())
+        return fail(r.error);
+    out(printed(r.json, json, r.json["echo"].toString() + "\n"));
+    return r.code;
+}
+
 int jobsCommand(Dispatch &dispatch, const QStringList &args) {
     const bool json = args.contains("--json");
     AgentJobs jobs;
@@ -422,7 +452,7 @@ bool wantsWindow(const QStringList &args) {
 }
 
 bool isCommand(const QStringList &args) {
-    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "tell", "jobs", "skill", "mcp", "serve", "token", "health", "backup"}.contains(args.first()));
+    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "tell", "import", "jobs", "skill", "mcp", "serve", "token", "health", "backup"}.contains(args.first()));
 }
 
 int runCli(const QStringList &args) {
@@ -460,6 +490,8 @@ int runCli(const QStringList &args) {
         return tellCommand(dispatch, args.mid(1));
     if (command == "jobs")
         return jobsCommand(dispatch, args.mid(1));
+    if (command == "import")
+        return importCommand(dispatch, args.mid(1));
 
     bool json = false;
     QString error;

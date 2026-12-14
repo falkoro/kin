@@ -1,6 +1,7 @@
 #include "backend.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QEventLoopLocker>
 #include <QGuiApplication>
 #include <QClipboard>
@@ -11,8 +12,10 @@
 #include <QUrl>
 
 #include "agent.h"
+#include "portalfilepicker.h"
 #include "privatestore.h"
 #include "shortform.h"
+#include "vcard.h"
 
 namespace {
 
@@ -83,6 +86,7 @@ Backend::Backend(Dispatch dispatch, const QString &stateDir, const QString &priv
     actor.client = "window";
     m_dispatch->setActor(actor);
     m_opener = !QStandardPaths::findExecutable("omarchy-launch-editor").isEmpty() ? "omarchy-launch-editor" : "xdg-open";
+    setPicker(new PortalFilePicker);
 
     // While the window is active, a cheap look at the newest change every 3 s
     // shows what an agent or another computer wrote (the server can't push).
@@ -282,8 +286,14 @@ void Backend::apply(const Snapshot &s) {
             agents << c;
     }
     m_agentGroups.clear();
-    for (const QJsonValue &w : std::as_const(m_waiting))
-        m_agentGroups << group(QJsonArray{w}, m_names, m_candidates);
+    QJsonArray imported;
+    for (const QJsonValue &w : std::as_const(m_waiting)) {
+        if (w["source"]["kind"].toString() == "import")
+            imported << w;
+        else
+            m_agentGroups << group(QJsonArray{w}, m_names, m_candidates);
+    }
+    m_agentGroups << group(imported, m_names, m_candidates);
     m_agentGroups << group(agents, m_names, m_candidates);
 
     const QJsonArray all = s.changes.json["changes"].toArray();
@@ -312,6 +322,28 @@ QVariantList Backend::group(const QJsonArray &changes, const QHash<QString, QStr
             continue;
         const QJsonObject call = c["call"].toObject();
         const QString who = call["who"].toString();
+        // An import is one group, whatever its size: a card per pending item.
+        if (status == "pending" && c["source"]["kind"].toString() == "import") {
+            const QString key = "import " + c["source"]["ref"].toString() + " " + c["source"]["at"].toString();
+            const QVariantMap card{{"pending", c["id"].toString()}, {"name", call["name"].toString()},
+                                   {"emails", call["emails"].toArray().toVariantList()},
+                                   {"phones", call["phones"].toArray().toVariantList()}, {"org", call["org"].toString()},
+                                   {"waiting", candidates.contains(c["id"].toString())},
+                                   {"candidates", (c.contains("candidates") ? c["candidates"].toArray() : candidates.value(c["id"].toString())).toVariantList()}};
+            if (key == last && !groups.isEmpty()) {
+                QVariantMap g = groups.takeLast().toMap();
+                g["cards"] = g["cards"].toList() << card;
+                g["changes"] = g["changes"].toStringList() << c["id"].toString();
+                groups << g;
+                continue;
+            }
+            last = key;
+            groups << QVariantMap{{"kind", "import"}, {"actor", c["actor"].toString()}, {"at", c["at"].toString()},
+                                  {"source", c["source"].toObject().toVariantMap()}, {"file", c["source"]["ref"].toString()},
+                                  {"changes", QStringList{c["id"].toString()}}, {"items", QVariantList{}},
+                                  {"cards", QVariantList{card}}};
+            continue;
+        }
         if (status == "pending") {
             groups << QVariantMap{{"kind", "waiting"}, {"pending", c["id"].toString()}, {"who", who}, {"actor", c["actor"].toString()},
                                   {"at", c["at"].toString()}, {"source", c["source"].toObject().toVariantMap()},
@@ -374,13 +406,14 @@ void Backend::readJobs() {
     }
     // Waiting first, then jobs, then the changes, newest first.
     QVariantList review;
+    const auto waits = [](const QVariant &g) { return g.toMap()["kind"] == "waiting" || g.toMap()["kind"] == "import"; };
     for (const QVariant &g : std::as_const(m_agentGroups)) {
-        if (g.toMap()["kind"] == "waiting")
+        if (waits(g))
             review << g;
     }
     review << jobs;
     for (const QVariant &g : std::as_const(m_agentGroups)) {
-        if (g.toMap()["kind"] != "waiting")
+        if (!waits(g))
             review << g;
     }
     m_review = review;
@@ -482,6 +515,44 @@ void Backend::choose(const QString &pending, int index) {
     const QJsonArray candidates = m_candidates.value(pending);
     const QString choice = index >= 0 && index < candidates.size() ? candidates[index]["id"].toString() : QStringLiteral("new");
     run("choose", {{"pending", pending}, {"choice", choice}}, [this](const CommandResult &r) { mine(r); });
+}
+
+void Backend::importContacts() { m_picker->openContacts(); }
+
+// The file is read here, as the command line does: only the cards go to Kin.
+void Backend::importFile(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        m_notice = tr("Couldn't read %1.").arg(QFileInfo(path).fileName());
+        emit changed();
+        return;
+    }
+    QStringList problems;
+    const QVector<Card> cards = readVcards(file.readAll(), &problems);
+    if (cards.isEmpty()) {
+        m_notice = tr("%1 has no contact cards Kin can read.").arg(QFileInfo(path).fileName());
+        emit changed();
+        return;
+    }
+    if (!problems.isEmpty())
+        m_notice = tr("%Ln cards without a name were left out.", "", int(problems.size()));
+    QJsonArray list;
+    for (const Card &c : cards)
+        list << c.toJson();
+    run("import", {{"cards", list}, {"file", QFileInfo(path).fileName()}});
+}
+
+void Backend::addAllNew() { run("add-new", {}); }
+
+void Backend::setPicker(FilePicker *picker) {
+    delete m_picker;
+    m_picker = picker;
+    m_picker->setParent(this);
+    connect(m_picker, &FilePicker::openSelected, this, [this](const QUrl &url) { importFile(url.toLocalFile()); });
+    connect(m_picker, &FilePicker::failed, this, [this](const QString &message) {
+        m_notice = message;
+        emit changed();
+    });
 }
 
 void Backend::dropPending(const QString &pending) {
