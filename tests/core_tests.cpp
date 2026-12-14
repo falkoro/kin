@@ -1657,6 +1657,8 @@ private slots:
         write(data.path() + "/Kin/people/sanne-bakker.md", "---\nid: p-7f3k\nname: Sanne Bakker\n---\n");
         write(data.path() + "/Kin/.kin/changes-server.jsonl", "{\"id\":\"c-1\"}\n");
         write(data.path() + "/Kin/kin.toml", "[kinds]\n");
+        const QFileDevice::Permissions owner = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+        QVERIFY(QFile::setPermissions(data.path() + "/Kin/.kin/changes-server.jsonl", owner));
         QDate day(2026, 11, 1);
         for (int i = 0; i < 32; ++i, day = day.addDays(1))
             write(data.path() + "/backups/" + day.toString(Qt::ISODate) + "/kin.toml", "old");
@@ -1670,6 +1672,7 @@ private slots:
         QCOMPARE(left.last(), QString("2026-12-14"));
         QCOMPARE(tree(written), tree(data.path() + "/Kin"));
         QCOMPARE(tree(written).size(), 3);
+        QCOMPARE(QFile::permissions(written + "/.kin/changes-server.jsonl") & ~(QFileDevice::ReadUser | QFileDevice::WriteUser), owner);
     }
 
     void skipsExistingDay() {

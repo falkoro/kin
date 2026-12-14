@@ -310,7 +310,7 @@ QString serverLockDirectory() { return QStandardPaths::writableLocation(QStandar
 // the write lock for most of a minute; backupNow syncs the whole copy once.
 static bool copyBytes(const QString &from, const QString &to) {
     QFile in(from), out(to);
-    if (!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+    if (!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly | QIODevice::NewOnly, in.permissions()))
         return false;
     const QByteArray bytes = in.readAll();
     return in.error() == QFileDevice::NoError && out.write(bytes) == bytes.size() && out.flush();
