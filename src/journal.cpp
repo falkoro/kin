@@ -186,9 +186,10 @@ void Journal::load() const {
     m_all.clear();
     for (const FileState &state : std::as_const(m_files))
         m_all << state.changes;
-    std::stable_sort(m_all.begin(), m_all.end(), [](const Change &a, const Change &b) {
-        return a.at != b.at ? a.at < b.at : a.id < b.id;
-    });
+    // Times are kept to the second, so changes made within one second tie;
+    // the stable sort keeps them in the order their file has them in, which
+    // is the order they were made on that computer.
+    std::stable_sort(m_all.begin(), m_all.end(), [](const Change &a, const Change &b) { return a.at < b.at; });
     m_byId.clear();
     for (int i = 0; i < m_all.size(); ++i)
         m_byId.insert(m_all[i].id, i);

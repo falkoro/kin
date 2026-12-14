@@ -91,10 +91,10 @@ CommandResult Dispatch::callRemote(const QString &name, const QJsonObject &args,
     if (status == 422)
         return {1, json, {}};
     if (status == 401)
-        return CommandResult::fail("Kin at " + host + " doesn't know this computer's token; on the server run kin token add <name>");
+        return CommandResult::fail("this computer's token was refused; add one on the server with kin token add");
     if (status == 400 || status == 404)
         return CommandResult::fail(json["error"].toString("Kin at " + host + " didn't understand the request"));
     if (status == 0)
-        return CommandResult::fail("Can't reach Kin at " + host + ".");
+        return CommandResult::fail("can't reach Kin at " + m_settings.server + " (" + reply->errorString() + ")");
     return CommandResult::fail(QString("Kin at %1 answered %2").arg(host).arg(status));
 }

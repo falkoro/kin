@@ -49,6 +49,8 @@ class Stdio:
     """kin mcp as a child process: one JSON-RPC message per line."""
 
     def __init__(self, env, args=()):
+        args = list(args)
+        self.sentence = args[args.index("--sentence") + 1] if "--sentence" in args else None
         self.proc = subprocess.Popen([KIN, "mcp", *args], env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
@@ -69,7 +71,9 @@ class Stdio:
         self.proc.stderr.close()
 
 
-class McpCase(unittest.TestCase):
+class Fixture(unittest.TestCase):
+    """The folder, the private store and the helpers; no tests of its own."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = pathlib.Path(self.tmp.name)
@@ -142,7 +146,9 @@ class McpCase(unittest.TestCase):
         path = self.folder / ".kin/changes-test.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    # -- the tests -------------------------------------------------------
+
+
+class McpCase(Fixture):
 
     def test_initialize_and_list(self):
         t = self.connect()
@@ -256,7 +262,7 @@ class McpCase(unittest.TestCase):
         last = self.journal()[-1]
         self.assertEqual(last["source"]["kind"], "typed")
         self.assertEqual(last["source"]["quote"], typed)
-        self.assertEqual(last["sentence"], "j-1")
+        self.assertEqual(last["sentence"], t.sentence)
         self.assertTrue(last["actor"].startswith("claude-code"))
         self.assertNotIn("made up", (self.folder / "people/sanne-bakker.md").read_text())
 

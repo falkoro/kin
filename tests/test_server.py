@@ -1,0 +1,325 @@
+"""kin serve: the commands and MCP over HTTP, with device tokens. Every MCP
+case reruns here over /mcp. Every person here is made up; addresses use
+.example."""
+
+import json
+import os
+import pathlib
+import re
+import shutil
+import socket
+import statistics
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+import recording_proxy
+import test_mcp
+
+KIN = "build/kin"
+
+
+def start_server(env, data, extra_env=None):
+    proc = subprocess.Popen([KIN, "serve", "--data", str(data), "--port", "0"], env=dict(env, **(extra_env or {})),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    lines = []
+    while True:
+        line = proc.stdout.readline()
+        if not line:
+            raise AssertionError("kin serve didn't start: " + "".join(lines) + proc.stderr.read())
+        lines.append(line)
+        m = re.match(r"Listening on (http://\S+)", line)
+        if m:
+            break
+    # The token hint, when there is one, comes right after.
+    proc.banner = "".join(lines)
+    return proc, m.group(1)
+
+
+def stop_server(proc):
+    proc.terminate()
+    proc.wait(5)
+    rest = proc.stdout.read()
+    proc.stdout.close()
+    proc.stderr.close()
+    return proc.banner + rest
+
+
+def post(url, body, token=None, headers=None):
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    h = {"Content-Type": "application/json", **(headers or {})}
+    if token:
+        h["Authorization"] = "Bearer " + token
+    request = urllib.request.Request(url, data=data, headers=h, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as r:
+            return r.status, r.read(), r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), e.headers
+
+
+class Http:
+    """MCP over POST /mcp: replies wait in a queue until the test reads them."""
+
+    def __init__(self, base, token, query="", sentence=None):
+        self.url, self.token, self.sentence = base + "/mcp" + query, token, sentence
+        self.session = None
+        self.replies = []
+
+    def send_raw(self, line):
+        headers = {"Accept": "application/json, text/event-stream"}
+        if self.session:
+            headers["Mcp-Session-Id"] = self.session
+        status, body, h = post(self.url, line.encode(), self.token, headers)
+        if h.get("Mcp-Session-Id"):
+            self.session = h["Mcp-Session-Id"]
+        if status not in (200, 202, 400):
+            raise AssertionError(f"/mcp answered {status}: {body!r}")
+        if body:
+            self.replies.append(json.loads(body))
+
+    def receive(self):
+        return self.replies.pop(0)
+
+    def close(self):
+        pass
+
+
+class Served(test_mcp.Fixture):
+    """The fixture folder served by kin serve, with a token for "laptop"."""
+
+    def setUp(self):
+        super().setUp()
+        self.data = self.folder.parent
+        token = subprocess.run([KIN, "token", "add", "laptop", "--data", str(self.data)], env=self.env,
+                               capture_output=True, text=True, timeout=10)
+        self.assertEqual(token.returncode, 0, token.stderr)
+        self.token = token.stdout.strip()
+        self.server, self.base = start_server(self.env, self.data)
+
+    def tearDown(self):
+        stop_server(self.server)
+        super().tearDown()
+
+    def api(self, command, body=None, token="self"):
+        status, data, _ = post(f"{self.base}/api/{command}", body or {}, self.token if token == "self" else token)
+        return status, json.loads(data) if data else None
+
+    def transport(self, args=()):
+        args = list(args)
+        query, sentence = [], None
+        if "--scope" in args:
+            query.append("scope=" + args[args.index("--scope") + 1])
+        if "--sentence" in args:
+            job = args[args.index("--sentence") + 1]
+            text = json.loads((self.home / f".local/state/kin/jobs/{job}.json").read_text())["sentence"]
+            status, made = self.api("sentence", {"text": text})
+            self.assertEqual(status, 200)
+            sentence = made["sentence"]
+            query.append("sentence=" + sentence)
+        return Http(self.base, self.token, "?" + "&".join(query) if query else "", sentence)
+
+
+class McpOverHttp(Served, test_mcp.McpCase):
+    pass
+
+
+def normal(value):
+    """Ids and times made at the moment, replaced so two runs compare."""
+    text = json.dumps(value, sort_keys=True)
+    text = re.sub(r"c-\d{8}-\d{6}-[a-z0-9]{4}", "c-ID", text)
+    text = re.sub(r"\b([kp])-[a-z0-9]{4}\b", r"\1-ID", text)
+    text = re.sub(r"\d{2}:\d{2}(:\d{2})?([+-]\d{2}:\d{2}|Z)?", "TIME", text)
+    text = re.sub(r"(cli|api) on (laptop|test)", "ACTOR", text)
+    return json.loads(text)
+
+
+class ServerTests(Served):
+    def test_health_open_rest_closed(self):
+        with urllib.request.urlopen(self.base + "/health", timeout=10) as r:
+            health = json.loads(r.read())
+        self.assertEqual((health["ok"], health["people"]), (True, 3))
+        for token in (None, "kin_wrong", self.token):
+            status, body = self.api("due", token=token)
+            self.assertEqual(status, 200 if token == self.token else 401)
+            status, _, headers = post(self.base + "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"}, token)
+            self.assertEqual(status, 400 if token == self.token else 401)
+            if token != self.token:
+                self.assertEqual(headers["WWW-Authenticate"], "Bearer")
+        revoke = subprocess.run([KIN, "token", "revoke", "laptop", "--data", str(self.data)], env=self.env, capture_output=True)
+        self.assertEqual(revoke.returncode, 0)
+        self.assertEqual(self.api("due")[0], 401)
+        status, _, headers = post(self.base + "/nowhere", {}, self.token)
+        self.assertEqual(status, 401)
+
+    def test_api_equals_cli(self):
+        local = self.data / "local-copy"
+        shutil.copytree(self.folder, local / "Kin")
+        env = dict(self.env, KIN_DIR=str(local / "Kin"), XDG_CACHE_HOME=str(local / "cache"))
+        spec = {"who": "Sanne", "entry": {"type": "coffee", "text": "Wants 40 seats."},
+                "followups": [{"due": "fri", "text": "Send the quote"}], "source": test_mcp.SAID}
+        steps = [
+            (["due"], "due", {}), (["quiet"], "quiet", {}), (["who", "Jan"], "who", {"text": "Jan"}),
+            (["show", "Sanne"], "show", {"person": "Sanne"}), (["search", "seats"], "search", {"text": "seats"}),
+            (["people"], "people", {}), (["today"], "today", {}),
+            (["record", json.dumps(spec)], "record", spec), (["record", json.dumps(spec)], "record", spec),
+            (["log", "Jan Smit", "Lunch", "--type", "meeting"], "log", {"person": "Jan Smit", "what": "Lunch", "type": "meeting"}),
+            (["follow-up", "Jan Smit", "next week", "Return the ladder"], "follow-up",
+             {"person": "Jan Smit", "when": "next week", "what": "Return the ladder"}),
+            (["follow-up", "Sanne", "2026-12-01", "Too late"], "follow-up", {"person": "Sanne", "when": "2026-12-01", "what": "Too late"}),
+            (["fact", "Jan Smit", "Drives", "a red van"], "fact", {"person": "Jan Smit", "key": "Drives", "value": "a red van"}),
+            (["done", "Sanne", "k-81"], "done", {"person": "Sanne", "line": "k-81"}),
+            (["snooze", "Jan Smit", "Return the ladder"], "snooze", {"person": "Jan Smit", "line": "Return the ladder"}),
+            (["not-now", "Sanne"], "not-now", {"person": "Sanne"}), (["clear-deck"], "clear-deck", {}),
+            (["new", "Ingrid Holm", "--kind", "friend"], "new", {"name": "Ingrid Holm", "kind": "friend"}),
+            (["seen"], "seen", {}), (["undo"], "undo", {}), (["show", "nobody at all"], "show", {"person": "nobody at all"}),
+            (["merge", "p-j4n5", "p-jdv1"], "merge", {"keep": "p-j4n5", "gone": "p-jdv1"}),
+            (["lint"], "lint", {}), (["changes", "--limit", "3"], "changes", {"limit": 3}),
+        ]
+        for cli, name, body in steps:
+            r = subprocess.run([KIN, *cli, "--json"], env=env, capture_output=True, text=True, timeout=30)
+            status, answer = self.api(name, body)
+            expected = {0: 200, 1: 422 if r.stdout else 400}[r.returncode]
+            self.assertEqual(status, expected, (cli, r.stderr, answer))
+            if r.stdout:
+                self.assertEqual(normal(answer), normal(json.loads(r.stdout)), cli)
+            else:
+                self.assertEqual(answer["error"], r.stderr.strip()[len("kin: "):], cli)
+
+    def client_env(self):
+        config = self.home / ".config/kin"
+        config.mkdir(parents=True, exist_ok=True)
+        (config / "kin.toml").write_text(f'[server]\nurl = "{self.base}"\n')
+        (config / "token").write_text(self.token + "\n")
+        return dict(self.env, KIN_DIR=str(self.home / "no-folder-here"))
+
+    def test_cli_through_server(self):
+        local = subprocess.run([KIN, "due", "--json"], env=self.env, capture_output=True, text=True)
+        env = self.client_env()
+        remote = subprocess.run([KIN, "due", "--json"], env=env, capture_output=True, text=True)
+        self.assertEqual(remote.returncode, 0, remote.stderr)
+        self.assertEqual(json.loads(remote.stdout), json.loads(local.stdout))
+        spec = {"who": "Jan Smit", "entry": {"type": "call", "text": "Talked through the server."}, "source": test_mcp.SAID}
+        r = subprocess.run([KIN, "record", "-", "--json"], input=json.dumps(spec), env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Talked through the server.", (self.folder / "people/jan-smit.md").read_text())
+        self.assertFalse((self.home / "no-folder-here").exists())
+
+    def test_actor_names_device(self):
+        env = self.client_env()
+        subprocess.run([KIN, "fact", "Jan Smit", "Drives", "a van"], env=env, capture_output=True, check=True)
+        self.assertEqual(self.journal()[-1]["actor"], "cli on laptop")
+        t = self.connect(client="fake-agent")
+        self.call(t, "set_fact", who="Jan Smit", key="Bikes", value="yes", source=test_mcp.SAID)
+        self.assertEqual(self.journal()[-1]["actor"], "fake-agent on laptop")
+
+    def test_restart_rebuilds_index(self):
+        self.api("log", {"person": "Jan Smit", "what": "Before the restart"})
+        stop_server(self.server)
+        self.server, self.base = start_server(self.env, self.data)
+        status, jan = self.api("show", {"person": "Jan Smit"})
+        self.assertIn("Before the restart", json.dumps(jan["quoted"]["timeline"]))
+
+    def test_empty_volume_start(self):
+        empty = self.data / "empty-volume"
+        proc, base = start_server(self.env, empty)
+        banner = stop_server(proc)
+        self.assertIn("0 people", banner)
+        self.assertIn("No device tokens yet. Add one with: kin token add <device>", banner)
+        for path in ("Kin/people", "Kin/orgs", "Kin/.kin", "Kin/kin.toml", "backups", "tokens"):
+            self.assertTrue((empty / path).exists(), path)
+        self.assertEqual(os.stat(empty / "tokens").st_mode & 0o777, 0o600)
+        proc, base = start_server(self.env, empty)
+        again = stop_server(proc)
+        self.assertNotIn("kin:", again)
+
+    def test_server_down_says_so(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        env = dict(self.env, KIN_SERVER=f"http://127.0.0.1:{port}", KIN_TOKEN="kin_x")
+        r = subprocess.run([KIN, "due"], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(r.stderr.startswith(f"kin: can't reach Kin at http://127.0.0.1:{port} ("), r.stderr)
+
+    def test_server_today_follows_tz(self):
+        env = {k: v for k, v in self.env.items() if k != "KIN_TODAY"}
+        days = {}
+        for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+            proc, base = start_server(env, self.data, {"TZ": zone})
+            status, body, _ = post(base + "/api/due", {}, self.token)
+            stop_server(proc)
+            days[zone] = json.loads(body)["today"]
+            here = subprocess.run(["date", "+%Y-%m-%d"], env={"TZ": zone}, capture_output=True, text=True).stdout.strip()
+            self.assertEqual(days[zone], here, zone)
+        self.assertNotEqual(days["Pacific/Kiritimati"], days["Pacific/Pago_Pago"])
+
+    def test_private_never_in_requests(self):
+        proxy, log = recording_proxy.start(self.base)
+        try:
+            env = self.client_env()
+            (self.home / ".config/kin/kin.toml").write_text(f'[server]\nurl = "http://127.0.0.1:{proxy.server_port}"\n')
+            spec = {"who": "Sanne", "entry": {"type": "note", "text": "Met at the station."}, "source": test_mcp.SAID}
+            for args in (["show", "Sanne"], ["record", json.dumps(spec)], ["private", "Sanne"], ["lint"]):
+                r = subprocess.run([KIN, *args], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, (args, r.stderr))
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+        self.assertGreaterEqual(len(log), 4)
+        self.assertFalse(any(b"Kromme" in entry for entry in log))
+        for path in [*(self.data / "Kin").rglob("*"), *(self.data / "backups").rglob("*"), self.data / "tokens"]:
+            if path.is_file():
+                self.assertNotIn(b"Kromme", path.read_bytes(), path)
+
+    def test_record_speed_at_server(self):
+        for i in range(300):
+            (self.folder / f"people/made-up-{i}.md").write_text(test_mcp.person(f"id: p-m{i:03d}\nname: Made Up {i}"))
+        times = []
+        for i in range(10):
+            spec = {"who": "Sanne", "entry": {"type": "note", "text": f"Note {i}"}, "source": {"kind": "said", "quote": f"note {i}"}}
+            started = time.perf_counter()
+            status, body = self.api("record", spec)
+            times.append((time.perf_counter() - started) * 1000)
+            self.assertEqual(status, 200, body)
+        median = statistics.median(times)
+        print(f"\nPOST /api/record with 300 people: median {median:.0f} ms over 10 runs", file=sys.stderr)
+        self.assertLess(median, 100)
+
+    def raw(self, data):
+        host, port = self.base[len("http://"):].split(":")
+        with socket.create_connection((host, int(port)), timeout=15) as s:
+            s.sendall(data)
+            out = b""
+            while chunk := s.recv(65536):
+                out += chunk
+        return int(out.split(b" ")[1]) if out.startswith(b"HTTP/1.1 ") else None
+
+    def test_bad_requests(self):
+        auth = f"Authorization: Bearer {self.token}\r\n".encode()
+        body = b'{}'
+        head = b"POST /api/due HTTP/1.1\r\nHost: x\r\nConnection: close\r\n" + auth
+        self.assertEqual(self.raw(head + b"Content-Length: 2\r\n\r\n" + body), 200)
+        self.assertEqual(self.raw(head + b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"), 400)
+        self.assertEqual(self.raw(head + b"Transfer-Encoding: identity\r\nContent-Length: 2\r\n\r\n" + body), 400)
+        self.assertEqual(self.raw(head + b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n" + body), 400)
+        self.assertEqual(self.raw(head + b"Content-Length: 2\r\nContent-Length: 5\r\n\r\n" + body), 400)
+        self.assertEqual(self.raw(head + b"Content-Length : 2\r\n\r\n" + body), 400)
+        self.assertEqual(self.raw(head + b"Content-Length: 2\r\n folded\r\n\r\n" + body), 400)
+        self.assertEqual(self.raw(head + b"Content-Length: -1\r\n\r\n"), 400)
+        self.assertEqual(self.raw(head + b"Content-Length: 9437184\r\n\r\n" + b"x" * 1024), 413)
+        self.assertEqual(self.raw(b"\x16\x03\x01\x02\x00garbage\r\n\r\n"), 400)
+        self.assertEqual(self.raw(b"GET /health HTTP/1.1\nHost: x\n\n"), 400)
+        self.assertEqual(self.raw(b"POST /api/due HTTP/1.1\r\nConnection: close\r\n" + auth + b"Content-Length: 5\r\n\r\n{not}"), 400)
+        self.assertEqual(self.raw(b"x" * 20000), 431)
+        status, answer = self.api("due")
+        self.assertEqual(status, 200)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        KIN = test_mcp.KIN = os.path.abspath(sys.argv.pop(1))
+    import unittest
+    unittest.main()

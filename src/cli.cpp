@@ -1,6 +1,7 @@
 #include "cli.h"
 
 #include "mcp.h"
+#include "server.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -49,6 +50,11 @@ const char *usage =
     "This computer:\n"
     "  kin private <person>                the path of their private facts file\n"
     "  kin mcp [--scope upkeep]            Kin's tools for an agent, over MCP on stdio\n"
+    "\n"
+    "The server:\n"
+    "  kin serve [--data DIR] [--port 7350] [--bind 127.0.0.1]\n"
+    "  kin token add|revoke <device> [--data DIR], kin token list\n"
+    "  kin health [--url URL]\n"
     "  kin --help | --version\n"
     "\n"
     "With --json every command prints JSON. Exit 0 on success; 1 with the reason\n"
@@ -331,7 +337,7 @@ bool wantsWindow(const QStringList &args) {
 }
 
 bool isCommand(const QStringList &args) {
-    return !args.isEmpty() && (positionals().contains(args.first()) || args.first() == "private" || args.first() == "mcp");
+    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "mcp", "serve", "token", "health"}.contains(args.first()));
 }
 
 int runCli(const QStringList &args) {
@@ -352,6 +358,12 @@ int runCli(const QStringList &args) {
     }
     if (command == "mcp")
         return runMcp(args.mid(1));
+    if (command == "serve")
+        return runServe(args.mid(1));
+    if (command == "token")
+        return runToken(args.mid(1));
+    if (command == "health")
+        return runHealth(args.mid(1));
     Dispatch dispatch = Dispatch::fromEnvironment();
     if (command == "private")
         return privateCommand(dispatch, args.mid(1));
