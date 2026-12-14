@@ -29,6 +29,19 @@ bool writePrivate(const QString &path, const QByteArray &data) {
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
 }
 
+// A job file counts only once it holds its own id: enqueue creates it empty
+// a moment before writing it, and a runner reading it then must not start a
+// job with no sentence. The *.mcp.json configs fail the same test.
+std::optional<Job> readJob(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    Job job = Job::fromJson(QJsonDocument::fromJson(file.readAll()).object());
+    if (job.id.isEmpty() || job.id + ".json" != QFileInfo(path).fileName())
+        return std::nullopt;
+    return job;
+}
+
 } // namespace
 
 QJsonObject Job::toJson() const {
@@ -76,22 +89,15 @@ QString AgentJobs::enqueue(const QString &sentence, const QString &about) {
 
 QVector<Job> AgentJobs::jobs() const {
     QVector<Job> out;
-    for (const QFileInfo &info : QDir(m_dir).entryInfoList({"j-*.json"}, QDir::Files)) {
-        if (info.fileName().endsWith(".mcp.json"))
-            continue;
-        QFile file(info.filePath());
-        if (file.open(QIODevice::ReadOnly))
-            out << Job::fromJson(QJsonDocument::fromJson(file.readAll()).object());
-    }
+    for (const QFileInfo &info : QDir(m_dir).entryInfoList({"j-*.json"}, QDir::Files))
+        if (const std::optional<Job> job = readJob(info.filePath()))
+            out << *job;
     std::sort(out.begin(), out.end(), [](const Job &a, const Job &b) { return a.queued != b.queued ? a.queued > b.queued : a.id > b.id; });
     return out;
 }
 
 std::optional<Job> AgentJobs::job(const QString &id) const {
-    QFile file(m_dir + '/' + id + ".json");
-    if (id.contains('/') || !file.open(QIODevice::ReadOnly))
-        return std::nullopt;
-    return Job::fromJson(QJsonDocument::fromJson(file.readAll()).object());
+    return id.contains('/') ? std::nullopt : readJob(m_dir + '/' + id + ".json");
 }
 
 bool AgentJobs::runnerActive() const {

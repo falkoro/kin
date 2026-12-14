@@ -1570,6 +1570,24 @@ private slots:
         QVERIFY(!jobs.job("../x"));
     }
 
+    // enqueue creates the file empty (for its mode) a moment before it
+    // writes it; a runner reading it then must not see a queued job.
+    void halfWrittenJobIsNoJob() {
+        QTemporaryDir dir;
+        AgentJobs jobs(dir.path());
+        const QString id = jobs.enqueue("Coffee with Sanne", {});
+        for (const QByteArray &body : {QByteArray(), QByteArray("{\"sentence\": \"x\"}"),
+                                       QByteArray("{\"id\": \"j-20261214-000000-zzzz\", \"sentence\": \"x\"}")}) {
+            QFile half(dir.path() + "/jobs/j-20261214-000000-abcd.json");
+            QVERIFY(half.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            half.write(body);
+            half.close();
+            QCOMPARE(jobs.jobs().size(), 1);
+            QCOMPARE(jobs.jobs().first().id, id);
+            QVERIFY(!jobs.job("j-20261214-000000-abcd"));
+        }
+    }
+
     void runnerLock() {
         QTemporaryDir dir;
         AgentJobs jobs(dir.path());
