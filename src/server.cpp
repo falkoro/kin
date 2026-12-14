@@ -253,7 +253,7 @@ bool Tokens::write(const QVector<Line> &lines) const {
 QString Tokens::add(const QString &device, QString *error) {
     static const QRegularExpression name("^[a-z0-9][a-z0-9-]{0,39}$");
     if (!name.match(device).hasMatch()) {
-        *error = "a device name is lower case letters, digits and dashes, like laptop or desk-2";
+        *error = "a device name is lower case letters, digits and dashes, like laptop or work-desk";
         return {};
     }
     QVector<Line> lines = read();

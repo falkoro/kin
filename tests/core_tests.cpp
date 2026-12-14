@@ -10,6 +10,7 @@
 #include "lint.h"
 #include "privatestore.h"
 #include "settings.h"
+#include "shortform.h"
 #include "personfile.h"
 #include "vault.h"
 #include "writer.h"
@@ -1451,6 +1452,50 @@ private slots:
     }
 };
 
+
+class ShortFormTests : public QObject {
+    Q_OBJECT
+private slots:
+    void parses() {
+        const QDate today(2026, 12, 14);
+        ShortForm f = parseShortForm("Sanne: coffee; follow up fri \"send quote\"", today);
+        QVERIFY(f.ok);
+        QCOMPARE(f.payload["who"].toString(), QString("Sanne"));
+        QCOMPARE(f.payload["entry"].toObject(), (QJsonObject{{"type", "coffee"}, {"date", "2026-12-14"}, {"text", ""}}));
+        QCOMPARE(f.payload["followups"].toArray(), (QJsonArray{QJsonObject{{"due", "2026-12-18"}, {"text", "send quote"}}}));
+        QCOMPARE(f.payload["source"].toObject()["kind"].toString(), QString("typed"));
+
+        f = parseShortForm("Jan de Vries: call yesterday, venue is booked; follow up next week book the band; fact Venue: De Pletterij", today);
+        QVERIFY(f.ok);
+        QCOMPARE(f.payload["who"].toString(), QString("Jan de Vries"));
+        QCOMPARE(f.payload["entry"].toObject()["date"].toString(), QString("2026-12-13"));
+        QCOMPARE(f.payload["entry"].toObject()["text"].toString(), QString("venue is booked"));
+        QCOMPARE(f.payload["followups"].toArray()[0].toObject()["due"].toString(), QString("2026-12-21"));
+        QCOMPARE(f.payload["followups"].toArray()[0].toObject()["text"].toString(), QString("book the band"));
+        QCOMPARE(f.payload["facts"].toArray(), (QJsonArray{QJsonObject{{"key", "Venue"}, {"value", "De Pletterij"}}}));
+
+        f = parseShortForm("coffee; follow up 10 jan \"Send quote for 40 seats\"", today, "Sanne Bakker");
+        QVERIFY(f.ok);
+        QCOMPARE(f.payload["who"].toString(), QString("Sanne Bakker"));
+        QCOMPARE(f.payload["followups"].toArray()[0].toObject()["due"].toString(), QString("2027-01-10"));
+
+        f = parseShortForm("Daniel: mail in, asks for a review of #212", today);
+        QVERIFY(f.ok);
+        QCOMPARE(f.payload["entry"].toObject()["type"].toString(), QString("mail in"));
+        QCOMPARE(f.payload["entry"].toObject()["text"].toString(), QString("asks for a review of #212"));
+    }
+    void notShortForm() {
+        const QDate today(2026, 12, 14);
+        QVERIFY(!parseShortForm("Had coffee with Sanne from Acme, she wants a quote for 40 seats before 10 Jan.", today).ok);
+        QVERIFY(!parseShortForm("Sanne: wants a quote", today).ok);
+        QVERIFY(!parseShortForm("coffee; follow up fri x", today).ok);   // no who, no page
+        const ShortForm f = parseShortForm("Sanne: coffee; follow up someday x", today);
+        QVERIFY(!f.ok);
+        QVERIFY(f.why.contains("someday"));
+        QVERIFY(!parseShortForm("Sanne: coffee; and then something else", today).ok);
+    }
+};
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     int failed = 0;
@@ -1466,6 +1511,7 @@ int main(int argc, char **argv) {
     { LintTests t; failed |= QTest::qExec(&t, argc, argv); }
     { PrivateTests t; failed |= QTest::qExec(&t, argc, argv); }
     { SettingsTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { ShortFormTests t; failed |= QTest::qExec(&t, argc, argv); }
     return failed;
 }
 
