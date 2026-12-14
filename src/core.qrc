@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/kin">
+        <file alias="skill.md">skill.md</file>
+    </qresource>
+</RCC>

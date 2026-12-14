@@ -1,0 +1,11 @@
+#pragma once
+
+#include <QStringList>
+
+// True when these arguments open the window: none, or "open", and a display to
+// open it on. Anything else is a command, which needs no display.
+bool wantsWindow(const QStringList &args);
+
+// Runs one command and returns the exit code: 0 for success, 1 for failure,
+// with plain errors on stderr as "kin: …".
+int runCli(const QStringList &args);

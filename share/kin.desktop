@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kin
+Comment=One line on what it does
+Exec=kin %f
+Icon=kin
+Terminal=false
+Categories=Utility;
+StartupWMClass=kin
