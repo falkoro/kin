@@ -5,6 +5,8 @@
 #include <QRegularExpression>
 #include <QStringDecoder>
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <dirent.h>
 #include <sys/stat.h>
 
@@ -140,11 +142,44 @@ QString Vault::phoneDigits(const QString &phone) {
     return digits;
 }
 
+namespace {
+
+struct FileBytes { QByteArray bytes; QString error; };
+
+// On a cold disk, 20,000 files read one at a time took half a minute; read
+// by several threads at once the disk can queue them, and it takes seconds.
+QVector<FileBytes> readFiles(const QVector<QString> &paths) {
+    QVector<FileBytes> out(paths.size());
+    FileBytes *filled = out.data();   // each thread fills its own entries
+    std::atomic<qsizetype> next = 0;
+    const auto work = [&] {
+        for (qsizetype i = next++; i < paths.size(); i = next++) {
+            QFile file(paths[i]);
+            if (file.open(QIODevice::ReadOnly))
+                filled[i].bytes = file.readAll();
+            if (file.error() != QFileDevice::NoError)
+                filled[i].error = file.errorString();
+        }
+    };
+    std::vector<std::thread> threads(std::clamp<qsizetype>(paths.size() / 256, 0, 15));
+    for (std::thread &t : threads)
+        t = std::thread(work);
+    work();
+    for (std::thread &t : threads)
+        t.join();
+    return out;
+}
+
+} // namespace
+
 Vault::Vault(const QString &folder) : m_folder(folder) {}
 
 void Vault::refresh() {
     // Plain stat calls rather than QFileInfo: at 20,000 files the
     // QDateTime work alone cost more than reading the directories.
+    // Changed files are listed first, then read together, then parsed in order.
+    struct Pending { QString path, name; qint64 modified, size; bool isOrg; };
+    QVector<Pending> pending;
     bool changed = false;
     int seen = 0;
     const quint32 pass = ++m_pass;
@@ -168,84 +203,91 @@ void Vault::refresh() {
                 continue;
             }
             changed = true;
-            Cached entry;
-            entry.pass = pass;
-            entry.record.path = path;
-            entry.record.modified = modified;
-            entry.record.size = st.st_size;
-            entry.record.isOrg = sub == "orgs";
-            auto problem = [&](const QString &message, int line = 0) { entry.problems << Problem{path, line, message}; };
-            if (name.contains(".sync-conflict-") || name.contains("conflicted copy") || name.contains("(conflict")) {
-                problem("a sync conflict copy, not loaded; merge it by hand and delete it");
-                m_cache.insert(path, entry);
-                continue;
-            }
-            QFile file(m_folder + '/' + path);
-            if (!file.open(QIODevice::ReadOnly)) {
-                problem("can't be read: " + file.errorString());
-                m_cache.insert(path, entry);
-                continue;
-            }
-            const QByteArray bytes = file.readAll();
-            QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
-            const QString text = decoder(bytes);
-            if (bytes.trimmed().isEmpty())
-                problem("an empty file");
-            else if (bytes.contains('\0'))
-                problem("not a text file");
-            else if (decoder.hasError())
-                problem("not valid UTF-8");
-            if (!entry.problems.isEmpty()) {
-                m_cache.insert(path, entry);
-                continue;
-            }
-            const PersonText person(text);
-            const FrontMatter fm = person.frontMatter();
-            for (const QString &message : fm.problems) {
-                static const QRegularExpression lineNumber("^line (\\d+): (.*)$");
-                const auto m = lineNumber.match(message);
-                m.hasMatch() ? problem(m.captured(2), m.captured(1).toInt()) : problem(message);
-            }
-            Record &r = entry.record;
-            r.id = fm.scalar("id").trimmed();
-            if (!fm.present || r.id.isEmpty()) {
-                if (fm.present || fm.problems.isEmpty())
-                    problem("no id; kin lint --fix gives it one");
-                m_cache.insert(path, entry);
-                continue;
-            }
-            r.name = fm.scalar("name").trimmed();
-            if (r.name.isEmpty())
-                r.name = name.chopped(3);
-            r.kind = fm.scalar("kind");
-            r.org = fm.scalar("org");
-            static const QRegularExpression link("^\\[\\[([^\\]|]+)(\\|[^\\]]*)?\\]\\]$");
-            if (const auto m = link.match(r.org); m.hasMatch())
-                r.org = m.captured(1);
-            r.howWeMet = fm.scalar("how_we_met");
-            r.rhythm = fm.scalar("rhythm");
-            r.aliases = fm.list("aliases");
-            r.emails = fm.list("emails") + fm.list("email");
-            r.phones = fm.list("phones") + fm.list("phone");
-            r.distinctFrom = fm.list("distinct_from");
-            r.importRef = fm.scalar("import_ref").trimmed();
-            r.pausedUntil = QDate::fromString(fm.scalar("rhythm_paused_until"), Qt::ISODate);
-            r.next = person.next();
-            r.facts = person.facts();
-            r.timeline = person.timeline();
-            r.notes = person.notes();
-            for (const QString &n : names(r)) {
-                r.nameWords << foldWords(n);
-                QStringList sorted = r.nameWords.last();
-                sorted.sort();
-                r.foldedNames << sorted.join(' ');
-            }
-            if (!r.rhythm.isEmpty() && !rhythmValid(r.rhythm))
-                problem("rhythm \"" + r.rhythm + "\" can't be read (try 3w, 1m or monthly)", fm.spans.value("rhythm").first + 1);
-            entry.ok = true;
-            m_cache.insert(path, entry);
+            pending << Pending{path, name, modified, st.st_size, sub == "orgs"};
         }
         closedir(dir);
+    }
+    QVector<QString> paths;
+    for (const Pending &p : std::as_const(pending))
+        paths << m_folder + '/' + p.path;
+    const QVector<FileBytes> read = readFiles(paths);
+    for (qsizetype i = 0; i < pending.size(); ++i) {
+        const QString &path = pending[i].path, &name = pending[i].name;
+        Cached entry;
+        entry.pass = pass;
+        entry.record.path = path;
+        entry.record.modified = pending[i].modified;
+        entry.record.size = pending[i].size;
+        entry.record.isOrg = pending[i].isOrg;
+        auto problem = [&](const QString &message, int line = 0) { entry.problems << Problem{path, line, message}; };
+        if (name.contains(".sync-conflict-") || name.contains("conflicted copy") || name.contains("(conflict")) {
+            problem("a sync conflict copy, not loaded; merge it by hand and delete it");
+            m_cache.insert(path, entry);
+            continue;
+        }
+        if (!read[i].error.isEmpty()) {
+            problem("can't be read: " + read[i].error);
+            m_cache.insert(path, entry);
+            continue;
+        }
+        const QByteArray &bytes = read[i].bytes;
+        QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
+        const QString text = decoder(bytes);
+        if (bytes.trimmed().isEmpty())
+            problem("an empty file");
+        else if (bytes.contains('\0'))
+            problem("not a text file");
+        else if (decoder.hasError())
+            problem("not valid UTF-8");
+        if (!entry.problems.isEmpty()) {
+            m_cache.insert(path, entry);
+            continue;
+        }
+        const PersonText person(text);
+        const FrontMatter fm = person.frontMatter();
+        for (const QString &message : fm.problems) {
+            static const QRegularExpression lineNumber("^line (\\d+): (.*)$");
+            const auto m = lineNumber.match(message);
+            m.hasMatch() ? problem(m.captured(2), m.captured(1).toInt()) : problem(message);
+        }
+        Record &r = entry.record;
+        r.id = fm.scalar("id").trimmed();
+        if (!fm.present || r.id.isEmpty()) {
+            if (fm.present || fm.problems.isEmpty())
+                problem("no id; kin lint --fix gives it one");
+            m_cache.insert(path, entry);
+            continue;
+        }
+        r.name = fm.scalar("name").trimmed();
+        if (r.name.isEmpty())
+            r.name = name.chopped(3);
+        r.kind = fm.scalar("kind");
+        r.org = fm.scalar("org");
+        static const QRegularExpression link("^\\[\\[([^\\]|]+)(\\|[^\\]]*)?\\]\\]$");
+        if (const auto m = link.match(r.org); m.hasMatch())
+            r.org = m.captured(1);
+        r.howWeMet = fm.scalar("how_we_met");
+        r.rhythm = fm.scalar("rhythm");
+        r.aliases = fm.list("aliases");
+        r.emails = fm.list("emails") + fm.list("email");
+        r.phones = fm.list("phones") + fm.list("phone");
+        r.distinctFrom = fm.list("distinct_from");
+        r.importRef = fm.scalar("import_ref").trimmed();
+        r.pausedUntil = QDate::fromString(fm.scalar("rhythm_paused_until"), Qt::ISODate);
+        r.next = person.next();
+        r.facts = person.facts();
+        r.timeline = person.timeline();
+        r.notes = person.notes();
+        for (const QString &n : names(r)) {
+            r.nameWords << foldWords(n);
+            QStringList sorted = r.nameWords.last();
+            sorted.sort();
+            r.foldedNames << sorted.join(' ');
+        }
+        if (!r.rhythm.isEmpty() && !rhythmValid(r.rhythm))
+            problem("rhythm \"" + r.rhythm + "\" can't be read (try 3w, 1m or monthly)", fm.spans.value("rhythm").first + 1);
+        entry.ok = true;
+        m_cache.insert(path, entry);
     }
     if (m_cache.size() != seen) {
         changed = true;
