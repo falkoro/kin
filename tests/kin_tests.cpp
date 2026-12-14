@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -179,6 +180,7 @@ struct Board {
     QTemporaryDir dir;
     QString folder = dir.path() + "/Kin", state = dir.path() + "/state", privateDir = dir.path() + "/private";
     std::unique_ptr<Backend> backend;
+    QElapsedTimer made;   // since the backend was made, for the first-frame time
     explicit Board(bool fixture = true) {
         if (fixture) {
             copyTree(KIN_FIXTURES "/board", folder);
@@ -186,6 +188,7 @@ struct Board {
         }
         ClientSettings settings;
         settings.agent = dir.path() + "/no-agent";
+        made.start();
         backend = std::make_unique<Backend>(Dispatch(settings, {}, folder, dir.path() + "/locks"), state, privateDir,
                                             QDate(2026, 12, 14), KIN_BINARY);
         // The opener and the job runner write down what they were given.
@@ -220,6 +223,7 @@ struct Served {
     QProcess server;
     QString url;
     std::unique_ptr<Backend> backend;
+    QElapsedTimer made;
     bool start(const QString &edit = {}) {
         const QString data = dir.path() + "/data";
         if (!copyTree(KIN_FIXTURES "/board", data + "/Kin"))
@@ -251,6 +255,7 @@ struct Served {
         settings.server = url;
         settings.edit = edit;
         settings.agent = dir.path() + "/no-agent";
+        made.start();
         backend = std::make_unique<Backend>(Dispatch(settings, token, {}, dir.path() + "/locks"), dir.path() + "/state",
                                             dir.path() + "/private", QDate(2026, 12, 14), KIN_BINARY);
         return true;
@@ -284,6 +289,24 @@ struct Window {
     }
     QQuickItem *find(const QString &name) const { return item(window->contentItem(), name); }
 };
+
+// Opens Main.qml on a backend and waits for the first frame with its people
+// on it: milliseconds since the backend was made, or -1.
+qint64 firstFrame(Backend &backend, const QElapsedTimer &made) {
+    QTemporaryDir dir;
+    Translator translator{dir.path() + "/language"};
+    Theme theme{dir.path()};
+    Window w(translator, theme, backend);
+    qint64 at = -1;
+    if (!w.window)
+        return at;
+    QObject::connect(w.window, &QQuickWindow::frameSwapped, w.window, [&] {
+        if (at < 0 && backend.loaded() && backend.peopleCount() > 0)
+            at = made.elapsed();
+    });
+    (void)QTest::qWaitFor([&] { return at >= 0; }, 10000);
+    return at;
+}
 
 // The real window on the board fixture, active, with a temp language and theme.
 struct Open {
@@ -765,6 +788,26 @@ private slots:
         QTRY_COMPARE(o.board.log("opener").trimmed(), o.board.folder + "/people/sanne-bakker.md");
         o.key('E', Qt::ShiftModifier);
         QTRY_VERIFY(o.board.log("opener").contains(o.board.privateDir));
+    }
+
+    // From making the backend to a frame with the board's people on it: under
+    // 500 ms on local files; through a server on loopback, printed. Run one
+    // row alone (firstFrameIsQuick:server) for a cold start.
+    void firstFrameIsQuick_data() {
+        QTest::addColumn<bool>("served");
+        QTest::newRow("local") << false;
+        QTest::newRow("server") << true;
+    }
+    void firstFrameIsQuick() {
+        QFETCH(bool, served);
+        Board board;
+        Served s;
+        if (served)
+            QVERIFY(s.start());
+        Backend &backend = served ? *s.backend : *board.backend;
+        const qint64 ms = firstFrame(backend, served ? s.made : board.made);
+        qInfo("first frame with %d people: %lld ms", backend.peopleCount(), ms);
+        QVERIFY2(ms >= 0 && ms < 500, qPrintable(QString::number(ms)));
     }
 
     void editOnServerRunsTheCommandWithoutAShell() {
