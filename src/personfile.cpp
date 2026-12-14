@@ -104,7 +104,9 @@ QString cleanText(const QString &text) {
     static const QRegularExpression spaces("\\s{2,}");
     QString t = text;
     t.replace(breaks, " ");
-    t.remove(via);
+    // Repeat, or "[via[via::x]::y]" would leave a marker put back together.
+    while (t.contains(via))
+        t.remove(via);
     t = t.trimmed();
     for (auto m = idTail().match(t); m.hasMatch(); m = idTail().match(t))
         t = t.left(m.capturedStart()).trimmed();
