@@ -1,0 +1,892 @@
+#include "writer.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QLockFile>
+#include <QRandomGenerator>
+#include <QSaveFile>
+#include <QStringDecoder>
+
+#include "dates.h"
+#include "frontmatter.h"
+
+namespace {
+
+Edit at(Edit e, const QString &file, const QString &subject) {
+    e.file = file;
+    e.subject = subject;
+    return e;
+}
+
+QStringList stringList(const QJsonValue &value) {
+    QStringList out;
+    if (value.isString() && !value.toString().trimmed().isEmpty())
+        out << value.toString().trimmed();
+    for (const QJsonValue &v : value.toArray()) {
+        if (!v.toString().trimmed().isEmpty())
+            out << v.toString().trimmed();
+    }
+    return out;
+}
+
+bool saveText(const QString &folder, const QString &path, const QString &text, QString *error) {
+    QDir().mkpath(QFileInfo(folder + '/' + path).absolutePath());
+    QSaveFile file(folder + '/' + path);
+    file.setDirectWriteFallback(false);
+    const QByteArray bytes = text.toUtf8();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        *error = "can't save " + path + ": " + file.errorString();
+        return false;
+    }
+    return true;
+}
+
+// The phrase an echo opens with for each entry type.
+QString entryPhrase(const QString &type, const QString &name) {
+    if (type == "mail in")
+        return "Mail from " + name;
+    if (type == "mail out")
+        return "Mail to " + name;
+    if (type == "note")
+        return "Note about " + name;
+    return type.left(1).toUpper() + type.mid(1) + " with " + name;
+}
+
+Section sectionOf(const QString &line) {
+    static const QRegularExpression entry("^- \\d{4}-\\d\\d-\\d\\d ");
+    if (line.startsWith("- ["))
+        return Section::Next;
+    if (entry.match(line).hasMatch())
+        return Section::Timeline;
+    return Section::Facts;
+}
+
+QString listText(const QStringList &names) {
+    if (names.size() < 2)
+        return names.value(0);
+    return QStringList(names.mid(0, names.size() - 1)).join(", ") + " or " + names.last();
+}
+
+} // namespace
+
+QJsonObject Result::toJson() const {
+    QJsonObject o = extra;
+    o.insert("status", status);
+    for (const auto &[key, value] : {std::pair{"change", change}, {"echo", echo}, {"reason", reason}, {"pending", pending}}) {
+        if (!value.isEmpty())
+            o.insert(key, value);
+    }
+    if (!candidates.isEmpty())
+        o.insert("candidates", candidates);
+    return o;
+}
+
+QJsonArray candidatesJson(const QVector<Candidate> &candidates, const Vault &vault) {
+    QJsonArray out;
+    for (const Candidate &c : candidates) {
+        const Record *org = c.record->isOrg ? nullptr : vault.orgOf(*c.record);
+        out << QJsonObject{{"id", c.record->id}, {"name", c.record->name}, {"kind", c.record->kind},
+                           {"org", org ? org->name : c.record->org}, {"why", c.why}};
+    }
+    return out;
+}
+
+PersonText *Writer::Files::open(const QString &path, QString *error) {
+    if (removed.contains(path)) {
+        *error = path + " is gone";
+        return nullptr;
+    }
+    auto it = texts.find(path);
+    if (it != texts.end())
+        return &*it;
+    QFile file(folder + '/' + path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        *error = file.exists() ? "can't read " + path + ": " + file.errorString() : path + " is gone";
+        return nullptr;
+    }
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    const QString text = decoder(file.readAll());
+    if (decoder.hasError()) {
+        *error = path + " is not valid UTF-8";
+        return nullptr;
+    }
+    original.insert(path, text);
+    return &*texts.insert(path, PersonText(text));
+}
+
+PersonText &Writer::Files::create(const QString &path, const QString &text) {
+    created << path;
+    removed.remove(path);
+    original.insert(path, QString());
+    return *texts.insert(path, PersonText(text));
+}
+
+void Writer::Files::remove(const QString &path) {
+    QString ignored;
+    if (!created.contains(path))
+        open(path, &ignored);   // so a failed commit can put it back
+    removed << path;
+}
+
+bool Writer::Files::exists(const QString &path) const {
+    if (removed.contains(path))
+        return false;
+    return texts.contains(path) || QFileInfo::exists(folder + '/' + path);
+}
+
+Writer::Writer(const QString &folder, const QString &host, const QString &lockDirectory)
+    : m_folder(folder), m_vault(folder), m_journal(folder, host) {
+    QDir().mkpath(lockDirectory);
+    const QByteArray key = QFileInfo(folder).absoluteFilePath().toUtf8();
+    m_lockPath = lockDirectory + '/' + QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex() + ".lock";
+}
+
+Change Writer::start(const QString &op, const Actor &actor, const Source &source, const QJsonObject &call) const {
+    static const char alphabet[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+    Change c;
+    c.at = QDateTime::currentDateTime();
+    c.id = "c-" + c.at.toString("yyyyMMdd-HHmmss-");
+    for (int i = 0; i < 4; ++i)
+        c.id += QChar(alphabet[QRandomGenerator::global()->bounded(36)]);
+    c.host = m_journal.host();
+    c.actor = actor.name();
+    c.op = op;
+    c.status = "applied";
+    c.source = source;
+    c.call = call;
+    c.sentence = actor.sentence;
+    return c;
+}
+
+Result Writer::commit(Change change, const Build &build, bool refuseOnFalse) {
+    QLockFile lock(m_lockPath);
+    if (!lock.tryLock(10000))
+        return {"failed", {}, {}, "another write held Kin's folder for 10 seconds; nothing was changed", {}, {}, {}};
+    m_vault.refresh();
+    Files files{m_folder, {}, {}, {}, {}};
+    QString reason;
+    if (!build(change, files, &reason)) {
+        if (change.status == "conflict" || change.status == "error" || !refuseOnFalse)
+            return {change.status == "applied" ? QString("error") : change.status, {}, {}, reason, {}, change.candidates, {}};
+        change.status = "refused";
+        change.reason = reason;
+        change.edits.clear();
+        m_journal.append(change);
+        return {"refused", change.id, {}, reason, {}, change.candidates, {}};
+    }
+
+    // Save each changed file; if one fails, put back the ones already saved.
+    QStringList saved, deleted;
+    QString error;
+    auto rollback = [&] {
+        QString ignored;
+        for (const QString &path : saved) {
+            if (files.created.contains(path))
+                QFile::remove(m_folder + '/' + path);
+            else
+                saveText(m_folder, path, files.original.value(path), &ignored);
+        }
+        for (const QString &path : deleted)
+            saveText(m_folder, path, files.original.value(path), &ignored);
+    };
+    auto fail = [&](const QString &why) -> Result {
+        rollback();
+        for (const QString &path : saved + deleted)
+            m_vault.invalidate(path);
+        change.status = "failed";
+        change.reason = why;
+        change.edits.clear();
+        m_journal.append(change);
+        m_vault.refresh();
+        return {"failed", change.id, {}, why, {}, {}, {}};
+    };
+    for (auto it = files.texts.cbegin(); it != files.texts.cend(); ++it) {
+        const QString &path = it.key();
+        if (files.removed.contains(path))
+            continue;
+        const QString text = it->text();
+        if (!files.created.contains(path) && text == files.original.value(path))
+            continue;
+        if (!saveText(m_folder, path, text, &error))
+            return fail(error);
+        saved << path;
+    }
+    for (const QString &path : std::as_const(files.removed)) {
+        if (!QFileInfo::exists(m_folder + '/' + path))
+            continue;
+        if (!QFile::remove(m_folder + '/' + path))
+            return fail("can't delete " + path);
+        deleted << path;
+    }
+    for (const QString &path : saved + deleted)
+        m_vault.invalidate(path);
+    if (!m_journal.append(change, &error))
+        return fail(error);
+    m_vault.refresh();
+    return {"applied", change.id, change.echo, {}, {}, {}, {}};
+}
+
+Result Writer::refuse(const QString &op, const QJsonObject &call, const QString &reason, const Source &source, const Actor &actor) {
+    Change c = start(op, actor, source, call);
+    c.status = "refused";
+    c.reason = reason;
+    m_journal.append(c);
+    return {"refused", c.id, {}, reason, {}, {}, {}};
+}
+
+Result Writer::found(const QString &who, const Record **record) {
+    *record = nullptr;
+    m_vault.refresh();
+    const Resolution r = m_vault.resolve(who);
+    if (r.kind == Resolution::Found) {
+        *record = r.record;
+        return {};
+    }
+    if (r.kind == Resolution::Unsure) {
+        QStringList names;
+        for (const Candidate &c : r.candidates)
+            names << c.record->name;
+        return {"error", {}, {}, "\"" + who + "\" could mean " + listText(names), {}, candidatesJson(r.candidates, m_vault), {}};
+    }
+    return {"error", {}, {}, "no one called \"" + who + "\" in Kin", {}, {}, {}};
+}
+
+QString Writer::newPersonText(const QJsonObject &fields, const QString &id, QString orgId) const {
+    QStringList lines{"---", "id: " + id, "name: " + yamlValue(cleanText(fields["name"].toString()))};
+    for (const char *key : {"kind"}) {
+        if (!fields[key].toString().trimmed().isEmpty())
+            lines << QString(key) + ": " + yamlValue(fields[key].toString().trimmed());
+    }
+    if (!orgId.isEmpty())
+        lines << "org: " + orgId;
+    for (const char *key : {"aliases", "emails", "phones"}) {
+        const QStringList items = stringList(fields[key]);
+        if (items.isEmpty())
+            continue;
+        lines << QString(key) + ":";
+        for (const QString &item : items)
+            lines << "  - " + yamlValue(cleanText(item));
+    }
+    for (const char *key : {"rhythm", "how_we_met"}) {
+        if (!fields[key].toString().trimmed().isEmpty())
+            lines << QString(key) + ": " + yamlValue(cleanText(fields[key].toString()));
+    }
+    const QStringList distinct = stringList(fields["distinct_from"]);
+    if (!distinct.isEmpty()) {
+        lines << "distinct_from:";
+        for (const QString &d : distinct)
+            lines << "  - " + d;
+    }
+    lines << "---" << "" << "## Next" << "" << "## Facts" << "" << "## Timeline" << "" << "## Notes" << "";
+    return lines.join('\n');
+}
+
+namespace {
+
+QSet<QString> takenIds(const Vault &vault) {
+    QSet<QString> ids;
+    for (const Record &r : vault.records())
+        ids << r.id;
+    return ids;
+}
+
+QString freePath(const Writer::Files &files, const QString &folder, const QString &slug) {
+    QString path = folder + '/' + slug + ".md";
+    for (int n = 2; files.exists(path); ++n)
+        path = folder + '/' + slug + '-' + QString::number(n) + ".md";
+    return path;
+}
+
+} // namespace
+
+// Creates a person (and their org, if it's new) inside a change. Returns the id.
+static QString createIn(Writer &w, Change &c, Writer::Files &files, QJsonObject fields, const QStringList &distinct, QString *path) {
+    Vault &vault = w.vault();
+    QString orgId;
+    const QString org = fields["org"].toString().trimmed();
+    if (!org.isEmpty()) {
+        const Record *known = vault.byId(org);
+        if (!known || !known->isOrg) {
+            known = nullptr;
+            const Resolution r = vault.resolve(org);
+            if (r.kind == Resolution::Found && r.record->isOrg)
+                known = r.record;
+        }
+        if (known) {
+            orgId = known->id;
+        } else {
+            const QString slug = Vault::slug(org);
+            orgId = "o-" + slug;
+            for (int n = 2; vault.byId(orgId); ++n)
+                orgId = "o-" + slug + '-' + QString::number(n);
+            const QString orgPath = freePath(files, "orgs", slug);
+            const QString text = w.newPersonText({{"name", org}}, orgId, {});
+            files.create(orgPath, text);
+            c.edits << Edit{orgPath, orgId, "file", "file", {}, text};
+        }
+    }
+    QSet<QString> taken = takenIds(vault);
+    const QString id = newId("p-", taken);
+    fields["distinct_from"] = QJsonArray::fromStringList(distinct);
+    *path = freePath(files, "people", Vault::slug(fields["name"].toString()));
+    const QString text = w.newPersonText(fields, id, orgId);
+    files.create(*path, text);
+    c.edits << Edit{*path, id, "file", "file", {}, text};
+    return id;
+}
+
+Result Writer::createPerson(const QJsonObject &fields, bool confirmNew, const Source &source, const Actor &actor, const QString &resolves) {
+    const QString name = cleanText(fields["name"].toString());
+    if (name.isEmpty())
+        return {"error", {}, {}, "a new person needs a name", {}, {}, {}};
+    m_vault.refresh();
+    const QVector<Candidate> similar = m_vault.similar(name, stringList(fields["emails"]));
+    QJsonObject call = fields;
+    if (confirmNew)
+        call.insert("confirm_new", true);
+    Change c = start("create_person", actor, source, call);
+    if (!similar.isEmpty() && !(confirmNew && actor.interactive)) {
+        c.status = "pending";
+        c.candidates = candidatesJson(similar, m_vault);
+        c.echo = "Is " + name + " someone already in Kin?";
+        m_journal.append(c);
+        return {"pending", c.id, c.echo, {}, c.id, c.candidates, {}};
+    }
+    QStringList distinct;
+    for (const Candidate &s : similar)
+        distinct << s.record->id;
+    c.resolves = resolves;
+    return commit(c, [&](Change &c, Files &files, QString *) {
+        QString path;
+        createIn(*this, c, files, fields, distinct, &path);
+        c.echo = "New person: " + name;
+        return true;
+    });
+}
+
+namespace {
+
+// Opens the file of the record with `id`, found again after the lock's refresh.
+PersonText *openRecord(Vault &vault, Writer::Files &files, const QString &id, const QString &name, QString *path, QString *reason) {
+    const Record *r = vault.byId(id);
+    if (!r) {
+        *reason = name + " is no longer in Kin";
+        return nullptr;
+    }
+    *path = r->path;
+    return files.open(r->path, reason);
+}
+
+std::optional<Task> taskAt(const PersonText &p, int line) {
+    for (const Task &t : p.next()) {
+        if (t.line == line)
+            return t;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+Result Writer::addFollowup(const QString &who, QDate due, const QString &text, const Source &source, bool allowPast,
+                           const Actor &actor, QDate today) {
+    const Record *r;
+    if (Result e = found(who, &r); !r)
+        return e;
+    const QString id = r->id, name = r->name;
+    const QJsonObject call{{"who", who}, {"due", due.toString(Qt::ISODate)}, {"text", text}};
+    if (!due.isValid())
+        return {"error", {}, {}, "the follow-up needs a date", {}, {}, {}};
+    if (due < today && !allowPast)
+        return refuse("add_followup", call, inWords(due) + " is in the past", source, actor);
+    if (cleanText(text).isEmpty())
+        return refuse("add_followup", call, "the follow-up has no text", source, actor);
+    return commit(start("add_followup", actor, source, call), [&](Change &c, Files &files, QString *reason) {
+        QString path;
+        PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
+        if (!p)
+            return false;
+        c.edits << at(p->addTask(due, text, viaText(source, c.at)), path, id);
+        c.echo = "Follow-up for " + name + ", " + inWords(due) + ": " + cleanText(text);
+        return true;
+    });
+}
+
+Result Writer::completeFollowup(const QString &who, const QString &line, const Actor &actor) {
+    const Record *r;
+    if (Result e = found(who, &r); !r)
+        return e;
+    const QString id = r->id, name = r->name;
+    return commit(start("complete_followup", actor, {}, {{"who", who}, {"line", line}}), [&](Change &c, Files &files, QString *reason) {
+        QString path;
+        PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
+        if (!p)
+            return false;
+        const int n = p->lineOf(line);
+        const std::optional<Task> task = n < 0 ? std::nullopt : taskAt(*p, n);
+        if (n < 0) {
+            *reason = "that line is gone";
+            return false;
+        }
+        if (!task) {
+            *reason = "that line isn't a follow-up";
+            return false;
+        }
+        if (task->state != ' ') {
+            *reason = task->state == 'x' ? "that follow-up is already done" : "that follow-up was dropped";
+            return false;
+        }
+        c.edits << at(p->setState(n, 'x'), path, id);
+        c.echo = "Done: " + task->text + " (" + name + ")";
+        return true;
+    });
+}
+
+Result Writer::setFact(const QString &who, const QString &key, const QString &value, const Source &source, const Actor &actor, QDate today) {
+    const Record *r;
+    if (Result e = found(who, &r); !r)
+        return e;
+    const QString id = r->id, name = r->name;
+    const QJsonObject call{{"who", who}, {"key", key}, {"value", value}};
+    const QString k = cleanText(key), v = cleanText(value);
+    if (k.isEmpty() || k.contains(':') || k.size() > 60)
+        return refuse("set_fact", call, "a fact's key must be 1 to 60 characters without a colon", source, actor);
+    if (v.isEmpty())
+        return refuse("set_fact", call, "the fact has no value", source, actor);
+    for (const Fact &f : r->facts) {
+        if (f.key.compare(k, Qt::CaseInsensitive) == 0 && f.value == v)
+            return {"applied", {}, name + "'s " + f.key + " is already " + v, {}, {}, {}, {}};
+    }
+    return commit(start("set_fact", actor, source, call), [&](Change &c, Files &files, QString *reason) {
+        QString path;
+        PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
+        if (!p)
+            return false;
+        QString old;
+        for (const Fact &f : p->facts()) {
+            if (f.key.compare(k, Qt::CaseInsensitive) == 0)
+                old = f.value;
+        }
+        c.edits << at(p->setFact(k, v, viaText(source, c.at), today), path, id);
+        c.echo = name + ", " + k + ": " + v + (old.isEmpty() ? QString() : " (was " + old + ")");
+        return true;
+    });
+}
+
+Result Writer::snooze(const QString &who, const QString &line, const Actor &actor, QDate today) {
+    const Record *r;
+    if (Result e = found(who, &r); !r)
+        return e;
+    const QString id = r->id, name = r->name;
+    return commit(start("snooze", actor, {}, {{"who", who}, {"line", line}}), [&](Change &c, Files &files, QString *reason) {
+        QString path;
+        PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
+        if (!p)
+            return false;
+        const int n = p->lineOf(line);
+        const std::optional<Task> task = n < 0 ? std::nullopt : taskAt(*p, n);
+        if (!task) {
+            *reason = n < 0 ? "that line is gone" : "that line isn't a follow-up";
+            return false;
+        }
+        const QDate due = !task->due.isValid() || task->due <= today ? today.addDays(1) : today.addDays(7);
+        c.edits << at(p->setDue(n, due), path, id);
+        c.echo = "Snoozed to " + inWords(due) + ": " + task->text + " (" + name + ")";
+        return true;
+    });
+}
+
+Result Writer::notNow(const QString &who, const Actor &actor, QDate today) {
+    const Record *r;
+    if (Result e = found(who, &r); !r)
+        return e;
+    const QString id = r->id, name = r->name;
+    const QDate until = today.addMonths(1);
+    return commit(start("not_now", actor, {}, {{"who", who}}), [&](Change &c, Files &files, QString *reason) {
+        QString path;
+        PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
+        if (!p)
+            return false;
+        c.edits << at(p->setKey("rhythm_paused_until", until.toString(Qt::ISODate)), path, id);
+        c.echo = "Not now for " + name + ", until " + inWords(until);
+        return true;
+    });
+}
+
+Result Writer::dropRhythm(const QString &who, const Actor &actor) {
+    const Record *r;
+    if (Result e = found(who, &r); !r)
+        return e;
+    const QString id = r->id, name = r->name;
+    if (r->rhythm.isEmpty())
+        return refuse("drop_rhythm", {{"who", who}}, name + " has no rhythm", {}, actor);
+    return commit(start("drop_rhythm", actor, {}, {{"who", who}}), [&](Change &c, Files &files, QString *reason) {
+        QString path;
+        PersonText *p = openRecord(m_vault, files, id, name, &path, reason);
+        if (!p)
+            return false;
+        c.edits << at(p->setKey("rhythm", {}), path, id);
+        c.echo = "No rhythm for " + name;
+        return true;
+    });
+}
+
+Result Writer::clearDeck(bool drop, const Actor &actor, QDate today) {
+    m_vault.refresh();
+    const QVector<Owed> owed = m_vault.owed(today);
+    const bool late = std::any_of(owed.begin(), owed.end(), [](const Owed &o) { return o.lateDays > 0; });
+    if (!late)
+        return {"applied", {}, "Nothing is late.", {}, {}, {}, {}};
+    const QDate monday = today.addDays(8 - today.dayOfWeek());
+    return commit(start("clear_deck", actor, {}, {{"drop", drop}}), [&](Change &c, Files &files, QString *reason) {
+        QStringList ids;
+        for (const Owed &o : m_vault.owed(today)) {
+            if (o.lateDays > 0 && !ids.contains(o.person->id))
+                ids << o.person->id;
+        }
+        for (const QString &id : ids) {
+            QString path;
+            PersonText *p = openRecord(m_vault, files, id, id, &path, reason);
+            if (!p)
+                return false;
+            for (const Task &t : p->next()) {
+                if (t.state == ' ' && t.due.isValid() && t.due < today)
+                    c.edits << at(drop ? p->setState(t.line, '-') : p->setDue(t.line, monday), path, id);
+            }
+        }
+        const int n = int(c.edits.size());
+        c.echo = drop ? QString("Dropped %1 late follow-up%2").arg(n).arg(n == 1 ? "" : "s")
+                      : QString("Moved %1 late follow-up%2 to %3").arg(n).arg(n == 1 ? "" : "s", inWords(monday));
+        return true;
+    });
+}
+
+Result Writer::markSeen(const Actor &actor) {
+    return commit(start("seen", actor), [](Change &c, Files &, QString *) {
+        c.echo = "Seen";
+        return true;
+    });
+}
+
+Result Writer::record(const QJsonObject &payload, const Actor &actor, QDate today) {
+    return recordImpl(payload, actor, today, {});
+}
+
+Result Writer::recordImpl(QJsonObject payload, Actor actor, QDate today, const QString &resolves) {
+    Source source = sourceFrom(payload["source"].toObject());
+    if (source.kind.isEmpty())
+        source.kind = "said";
+    // A typed sentence came through the window's line: nobody can be asked
+    // there, so it can't settle anything itself (only a later choice can).
+    if (source.kind == "typed" && resolves.isEmpty())
+        actor.interactive = false;
+    const QString who = payload["who"].toString().trimmed();
+    const bool allowPast = payload["allow_past"].toBool();
+    QStringList problems;
+
+    struct Followup { QDate due; QString text; };
+    struct FactIn { QString key, value; };
+    std::optional<Entry> entry;
+    QVector<Followup> followups;
+    QVector<FactIn> facts;
+
+    if (payload.contains("entry") && !payload["entry"].isNull()) {
+        const QJsonObject e = payload["entry"].toObject();
+        Entry in;
+        in.type = e["type"].toString().trimmed().toLower();
+        if (!entryTypes().contains(in.type))
+            problems << "\"" + in.type + "\" isn't an entry type (" + entryTypes().join(", ") + ")";
+        const QString date = e["date"].toString().trimmed();
+        in.date = date.isEmpty() ? today : parsePast(date, today).value_or(QDate::fromString(date, Qt::ISODate));
+        if (!in.date.isValid())
+            problems << "can't read the entry's date \"" + date + "\"";
+        else if (in.date > today)
+            problems << "an entry can't be dated after today (" + inWords(in.date) + " is still to come)";
+        in.text = cleanText(e["text"].toString());
+        entry = in;
+    }
+    for (const QJsonValue &v : payload["followups"].toArray()) {
+        const QJsonObject f = v.toObject();
+        const QString dueText = f["due"].toString().trimmed();
+        QDate due = QDate::fromString(dueText, Qt::ISODate);
+        if (!due.isValid())
+            due = parseWhen(dueText, today).value_or(QDate());
+        const QString text = cleanText(f["text"].toString());
+        if (!due.isValid())
+            problems << "can't read the follow-up's date \"" + dueText + "\"";
+        else if (due < today && !allowPast)
+            problems << inWords(due) + " is in the past";
+        if (text.isEmpty())
+            problems << "a follow-up has no text";
+        followups << Followup{due, text};
+    }
+    for (const QJsonValue &v : payload["facts"].toArray()) {
+        const QJsonObject f = v.toObject();
+        const QString key = cleanText(f["key"].toString()), value = cleanText(f["value"].toString());
+        if (key.isEmpty() || key.contains(':') || key.size() > 60)
+            problems << "a fact's key must be 1 to 60 characters without a colon (\"" + key + "\")";
+        if (value.isEmpty())
+            problems << "the fact \"" + key + "\" has no value";
+        facts << FactIn{key, value};
+    }
+    if (!entry && followups.isEmpty() && facts.isEmpty())
+        problems << "nothing to record: give an entry, a follow-up or a fact";
+    if (who.isEmpty())
+        problems << "who is it about?";
+    if (!problems.isEmpty())
+        return refuse("record", payload, problems.join("; "), source, actor);
+
+    const QString pending = payload["pending"].toString();
+    QString settles = resolves;
+    if (!pending.isEmpty()) {
+        if (!actor.interactive)
+            return refuse("record", payload, "waiting for you to choose in Kin", source, actor);
+        const QVector<Change> waiting = m_journal.waiting();
+        if (!std::any_of(waiting.begin(), waiting.end(), [&](const Change &c) { return c.id == pending; }))
+            return {"error", {}, {}, "nothing is waiting as " + pending, {}, {}, {}};
+        settles = pending;
+        payload.remove("pending");
+    }
+
+    m_vault.refresh();
+    const Resolution res = m_vault.resolve(who, payload["about"].toString());
+    const bool confirmNew = payload["confirm_new"].toBool() && actor.interactive;
+    const bool sure = res.kind == Resolution::Found && (res.why == "id" || res.why == "email" || res.why == "phone");
+    const bool makeNew = (confirmNew && !sure) || (res.kind == Resolution::None && actor.interactive);
+    QStringList distinct;
+    if (makeNew) {
+        for (const Candidate &c : res.candidates)
+            distinct << c.record->id;
+        if (res.record && res.kind == Resolution::Found)
+            distinct << res.record->id;
+    } else if (res.kind != Resolution::Found) {
+        if (!settles.isEmpty() && !pending.isEmpty())
+            return {"error", {}, {}, "\"" + who + "\" still isn't one person; use an id", {}, candidatesJson(res.candidates, m_vault), {}};
+        Change c = start("record", actor, source, payload);
+        c.status = "pending";
+        c.candidates = candidatesJson(res.candidates, m_vault);
+        c.echo = res.kind == Resolution::Unsure ? "Who is \"" + who + "\"?" : "\"" + who + "\" is new to Kin. Add them?";
+        m_journal.append(c);
+        return {"pending", c.id, c.echo, {}, c.id, c.candidates, {}};
+    } else if (const auto earlier = m_journal.sameSource(source, res.record->id)) {
+        return {"already_recorded", earlier->id, "Already recorded: " + earlier->echo, {}, {}, {}, {}};
+    }
+
+    const QString foundId = makeNew ? QString() : res.record->id;
+    const QString foundName = makeNew ? QString() : res.record->name;
+    Change change = start("record", actor, source, payload);
+    change.resolves = settles;
+    return commit(change, [&](Change &c, Files &files, QString *reason) {
+        QString path, id = foundId, name = foundName;
+        PersonText *p = nullptr;
+        if (makeNew) {
+            QJsonObject fields{{"name", who}};
+            if (who.contains('@'))
+                fields["emails"] = QJsonArray{who};
+            id = createIn(*this, c, files, fields, distinct, &path);
+            name = who;
+            p = files.open(path, reason);
+        } else {
+            p = openRecord(m_vault, files, id, name, &path, reason);
+        }
+        if (!p)
+            return false;
+        const QString via = viaText(source, c.at);
+        QStringList echo{entry ? entryPhrase(entry->type, name) : name};
+        if (entry)
+            c.edits << at(p->addEntry(entry->date, entry->type, entry->text, via), path, id);
+        for (const Followup &f : followups) {
+            c.edits << at(p->addTask(f.due, f.text, via), path, id);
+            echo << "follow-up " + inWords(f.due);
+        }
+        for (const FactIn &f : facts) {
+            QString old;
+            for (const Fact &existing : p->facts()) {
+                if (existing.key.compare(f.key, Qt::CaseInsensitive) == 0)
+                    old = existing.value;
+            }
+            const Edit e = p->setFact(f.key, f.value, via, today);
+            if (e.before != e.after)
+                c.edits << at(e, path, id);
+            echo << f.key + ": " + f.value + (old.isEmpty() || old == f.value ? QString() : " (was " + old + ")");
+        }
+        if (makeNew)
+            echo << "new in Kin";
+        c.echo = echo.join(", ");
+        return true;
+    });
+}
+
+Result Writer::resolvePending(const QString &pending, const QString &choice, const Actor &actor, QDate today) {
+    const QJsonObject call{{"pending", pending}, {"choice", choice}};
+    if (!actor.interactive)
+        return refuse("resolve", call, "waiting for you to choose in Kin", {}, actor);
+    std::optional<Change> item;
+    for (const Change &c : m_journal.waiting()) {
+        if (c.id == pending)
+            item = c;
+    }
+    if (!item)
+        return {"error", {}, {}, "nothing is waiting as " + pending, {}, {}, {}};
+    if (choice == "drop") {
+        Change c = start("resolve", actor, {}, call);
+        c.resolves = pending;
+        return commit(c, [&](Change &c, Files &, QString *) {
+            c.echo = "Dropped: " + item->echo;
+            return true;
+        });
+    }
+    if (item->op == "create_person") {
+        if (choice == "new")
+            return createPerson(item->call, true, item->source, actor, pending);
+        m_vault.refresh();
+        const Record *r = m_vault.byId(choice);
+        if (!r)
+            return {"error", {}, {}, "no one has the id " + choice, {}, {}, {}};
+        Change c = start("resolve", actor, {}, call);
+        c.resolves = pending;
+        const QString name = r->name;
+        return commit(c, [&](Change &c, Files &, QString *) {
+            c.echo = "Kept " + name;
+            return true;
+        });
+    }
+    QJsonObject payload = item->call;
+    payload.remove("pending");
+    if (choice == "new") {
+        payload["confirm_new"] = true;
+    } else {
+        payload["who"] = choice;
+        payload.remove("confirm_new");
+    }
+    return recordImpl(payload, actor, today, pending);
+}
+
+Result Writer::undo(const QString &changeId, int edit, const Actor &actor, bool restoreAnyway) {
+    std::optional<Change> target;
+    if (changeId.isEmpty()) {
+        const QVector<Change> all = m_journal.all();
+        for (auto it = all.crbegin(); it != all.crend() && !target; ++it) {
+            if (it->status == "applied" && !it->edits.isEmpty() && it->op != "undo" && it->op != "forget" && !m_journal.undone(it->id))
+                target = *it;
+        }
+        if (!target)
+            return {"error", {}, {}, "nothing to undo", {}, {}, {}};
+    } else {
+        target = m_journal.find(changeId);
+        if (!target)
+            return {"error", {}, {}, "no change " + changeId, {}, {}, {}};
+    }
+    const QJsonObject call{{"change", target->id}, {"edit", edit}};
+    if (target->status != "applied" || target->edits.isEmpty())
+        return {"error", {}, {}, "change " + target->id + " wrote nothing to undo", {}, {}, {}};
+    if (target->op == "forget")
+        return {"error", {}, {}, "a forget can't be undone", {}, {}, {}};
+    if (edit >= target->edits.size())
+        return {"error", {}, {}, QString("change %1 has %2 edits").arg(target->id).arg(target->edits.size()), {}, {}, {}};
+    if (m_journal.undone(target->id, edit))
+        return refuse("undo", call, "that change is already undone", {}, actor);
+    QVector<int> indices;
+    for (int i = 0; i < target->edits.size(); ++i) {
+        if ((edit < 0 || i == edit) && !m_journal.undone(target->id, i))
+            indices << i;
+    }
+    Change change = start("undo", actor, {}, call);
+    change.undoes = target->id;
+    if (edit >= 0)
+        change.undoEdits = {edit};
+    return commit(change, [&](Change &c, Files &files, QString *reason) {
+        QJsonArray conflicts;
+        for (auto i = indices.crbegin(); i != indices.crend(); ++i) {
+            const Edit &e = target->edits[*i];
+            QString path = e.file;
+            if (e.line != "file" && !files.exists(path)) {
+                if (const Record *r = m_vault.byId(e.subject))
+                    path = r->path;
+            }
+            auto conflict = [&](const QString &now) { conflicts << QJsonObject{{"file", path}, {"line", e.line}, {"now", now}, {"undo", e.before}}; };
+            if (e.line == "file") {
+                const bool exists = files.exists(path);
+                PersonText *p = exists ? files.open(path, reason) : nullptr;
+                if (exists && !p)
+                    return false;
+                const QString now = p ? p->text() : QString();
+                if (e.after.isEmpty()) {   // it was deleted: put it back
+                    if (exists && now != e.before && !restoreAnyway) {
+                        conflict(now);
+                        continue;
+                    }
+                    if (!exists || now != e.before) {
+                        files.create(path, e.before);
+                        c.edits << Edit{path, e.subject, "file", e.kind, now, e.before};
+                    }
+                } else if (!exists) {
+                    continue;   // already gone
+                } else if (now != e.after && !restoreAnyway) {
+                    conflict(now);
+                } else if (e.before.isEmpty()) {
+                    files.remove(path);
+                    c.edits << Edit{path, e.subject, "file", e.kind, now, {}};
+                } else {
+                    *p = PersonText(e.before);
+                    c.edits << Edit{path, e.subject, "file", e.kind, now, e.before};
+                }
+                continue;
+            }
+            PersonText *p = files.open(path, reason);
+            if (!p)
+                return false;
+            if (e.line.startsWith("fm:")) {
+                const QString key = e.line.mid(3);
+                const QString now = p->keyText(key);
+                if (now != e.after && !restoreAnyway) {
+                    conflict(now);
+                    continue;
+                }
+                p->restoreKey(key, e.before);
+                c.edits << Edit{path, e.subject, e.line, e.kind, now, e.before};
+                continue;
+            }
+            const int n = p->lineOf(e.line);
+            const QString now = n < 0 ? QString() : p->lines()[n];
+            if (e.before.isEmpty()) {   // it was added: take it out
+                if (n < 0)
+                    continue;
+                if (now != e.after && !restoreAnyway) {
+                    conflict(now);
+                    continue;
+                }
+                p->replaceLine(e.line, {});
+            } else if (e.after.isEmpty() || n < 0) {   // it was removed (or is gone): put it back
+                if (n >= 0 && now != e.before && !restoreAnyway) {
+                    conflict(now);
+                    continue;
+                }
+                if (n < 0 && !e.after.isEmpty() && !restoreAnyway) {
+                    conflict(now);
+                    continue;
+                }
+                if (n >= 0)
+                    p->replaceLine(e.line, e.before);
+                else
+                    p->insertLine(sectionOf(e.before), e.before);
+            } else {
+                if (now != e.after && !restoreAnyway) {
+                    conflict(now);
+                    continue;
+                }
+                p->replaceLine(e.line, e.before);
+            }
+            c.edits << Edit{path, e.subject, e.line, e.kind, now, e.before};
+        }
+        if (!conflicts.isEmpty()) {
+            c.status = "conflict";
+            c.candidates = conflicts;
+            *reason = conflicts.size() == 1 ? "that line was edited since; restore it anyway?"
+                                            : QString("%1 lines were edited since; restore them anyway?").arg(conflicts.size());
+            return false;
+        }
+        c.echo = "Undid: " + target->echo;
+        return true;
+    });
+}

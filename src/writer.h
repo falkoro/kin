@@ -1,0 +1,80 @@
+#pragma once
+
+#include <QJsonObject>
+#include <functional>
+
+#include "journal.h"
+#include "vault.h"
+
+struct Actor {
+    QString client = "cli", device;   // "claude-code", "laptop"; device "" in local mode
+    bool interactive = true;          // false on the window path: nobody there can be asked
+    QString sentence;                 // the window path's sentence id, if any
+    QString name() const { return device.isEmpty() ? client : client + " on " + device; }
+};
+
+// What a write answers. status: applied, pending, refused, failed, conflict,
+// already_recorded, or error (a plain error: nothing was journaled).
+struct Result {
+    QString status, change, echo, reason, pending;
+    QJsonArray candidates;
+    QJsonObject extra;   // keep and gone after a merge, backups_until after a forget
+    QJsonObject toJson() const;
+    bool ok() const { return status == "applied" || status == "already_recorded"; }
+};
+
+// Every write goes through here, under one lock, so the window, the CLI, MCP
+// and the server never write over each other.
+class Writer {
+public:
+    Writer(const QString &folder, const QString &host, const QString &lockDirectory);
+    Vault &vault() { return m_vault; }
+    Journal &journal() { return m_journal; }
+    QString folder() const { return m_folder; }
+
+    Result createPerson(const QJsonObject &fields, bool confirmNew, const Source &, const Actor &, const QString &resolves = {});
+    Result addFollowup(const QString &who, QDate due, const QString &text, const Source &, bool allowPast, const Actor &, QDate today);
+    Result completeFollowup(const QString &who, const QString &line, const Actor &);
+    Result setFact(const QString &who, const QString &key, const QString &value, const Source &, const Actor &, QDate today);
+    Result snooze(const QString &who, const QString &line, const Actor &, QDate today);   // due ≤ today → tomorrow, else today + 7
+    Result notNow(const QString &who, const Actor &, QDate today);                        // rhythm_paused_until: today + 1 month
+    Result dropRhythm(const QString &who, const Actor &);
+    Result clearDeck(bool drop, const Actor &, QDate today);   // late only: due → next Monday, or dropped
+    Result markSeen(const Actor &);
+    Result refuse(const QString &op, const QJsonObject &call, const QString &reason, const Source &, const Actor &);
+
+    Result record(const QJsonObject &payload, const Actor &, QDate today);
+    Result resolvePending(const QString &pending, const QString &choice, const Actor &, QDate today);   // choice: id, "new" or "drop"
+
+    // edit -1 = the whole change; change "" = the latest applied change that isn't undone.
+    Result undo(const QString &change, int edit, const Actor &, bool restoreAnyway = false);
+
+    Result merge(const QString &keep, const QString &gone, const Actor &);
+    Result forget(const QString &who, const Actor &, bool backups, QDate today);
+
+    // The files a change touches, loaded and patched in memory and saved together.
+    struct Files {
+        QString folder;
+        QMap<QString, PersonText> texts;    // by path relative to the folder; a QMap so pointers survive inserts
+        QHash<QString, QString> original;   // what each held when loaded
+        QSet<QString> created, removed;
+        PersonText *open(const QString &path, QString *error);   // nullptr when it can't be read
+        PersonText &create(const QString &path, const QString &text);
+        void remove(const QString &path);
+        bool exists(const QString &path) const;
+    };
+    using Build = std::function<bool(Change &, Files &, QString *reason)>;
+    Result commit(Change change, const Build &build, bool refuseOnFalse = true);
+    QString newPersonText(const QJsonObject &fields, const QString &id, QString orgId) const;   // front matter and the four headings
+
+private:
+    Result recordImpl(QJsonObject payload, Actor actor, QDate today, const QString &resolves);
+    Result found(const QString &who, const Record **record);   // a plain error unless `who` is one record
+    Change start(const QString &op, const Actor &, const Source & = {}, const QJsonObject &call = {}) const;
+
+    QString m_folder, m_lockPath;
+    Vault m_vault;
+    Journal m_journal;
+};
+
+QJsonArray candidatesJson(const QVector<Candidate> &candidates, const Vault &vault);

@@ -40,6 +40,9 @@ public:
     explicit Vault(const QString &folder);
     QString folder() const { return m_folder; }
     void refresh();   // people/*.md and orgs/*.md; skips dotfiles and backups; reports conflict copies
+    // Forgets what it read of a file, so the next refresh() reads it again even if
+    // its time and size look unchanged (a same-size write in the same millisecond).
+    void invalidate(const QString &path) { m_cache.remove(path); m_dirty = true; }
     const QVector<Record> &records() const { return m_records; }   // pointers stay valid until the next refresh()
     const Record *byId(const QString &id) const;
     const Record *byPath(const QString &path) const;
@@ -69,4 +72,5 @@ private:
     QVector<Record> m_records;
     QHash<QString, int> m_byId;
     QVector<Problem> m_duplicates;
+    bool m_dirty = false;
 };

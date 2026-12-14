@@ -6,6 +6,7 @@
 #include "frontmatter.h"
 #include "personfile.h"
 #include "vault.h"
+#include "writer.h"
 
 namespace {
 
@@ -80,6 +81,66 @@ QStringList namesOf(const QVector<Candidate> &candidates) {
     out.sort();
     return out;
 }
+
+// Sanne before the coffee in the design's example: one older mail, one fact.
+const char *sanneBefore =
+    "---\n"
+    "id: p-7f3k\n"
+    "name: Sanne Bakker\n"
+    "kind: client\n"
+    "org: o-acme\n"
+    "emails:\n"
+    "  - sanne@acme.example\n"
+    "rhythm: 3w\n"
+    "---\n"
+    "\n"
+    "## Next\n"
+    "\n"
+    "## Facts\n"
+    "- Wants: about 25 seats [via:: email <CA+x12@acme.example>] ^k-42\n"
+    "\n"
+    "## Timeline\n"
+    "- 2026-11-02 mail in: Asked about pricing. [via:: email <CA+x12@acme.example>] ^k-41\n"
+    "\n"
+    "## Notes\n"
+    "Prefers mornings.\n";
+
+const QDate kToday(2026, 12, 14);
+
+// A folder with Sanne (Acme), Jan Smit and Jan de Vries, and a writer on it.
+struct Board {
+    QTemporaryDir dir, locks;
+    std::unique_ptr<Writer> writer;
+    Board() {
+        put(dir.path(), "people/sanne-bakker.md", sanneBefore);
+        put(dir.path(), "orgs/acme.md", person("id: o-acme\nname: Acme"));
+        put(dir.path(), "people/jan-smit.md", person("id: p-j4n5\nname: Jan Smit", "## Next\n\n## Facts\n\n## Timeline\n\n## Notes\n"));
+        put(dir.path(), "people/jan-de-vries.md", person("id: p-jdv1\nname: Jan de Vries"));
+        writer = std::make_unique<Writer>(dir.path(), "test", locks.path());
+    }
+    Writer &w() { return *writer; }
+    QString read(const QString &path) const {
+        QFile f(dir.path() + '/' + path);
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+    }
+    QStringList journalLines() const {
+        QFile f(dir.path() + "/.kin/changes-test.jsonl");
+        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts) : QStringList();
+    }
+    QStringList peopleFiles() const { return QDir(dir.path() + "/people").entryList(QDir::Files, QDir::Name); }
+};
+
+QJsonObject specPayload() {
+    return QJsonDocument::fromJson(R"({
+        "who": "Sanne",
+        "entry": {"type": "coffee", "text": "Wants a quote for 40 seats before 10 Jan."},
+        "followups": [{"due": "2027-01-10", "text": "Send quote for 40 seats"}],
+        "facts": [{"key": "Wants", "value": "quote for 40 seats"}],
+        "source": {"kind": "said", "quote": "Coffee with Sanne, she wants a quote for 40 seats", "at": "2026-12-14T09:12:00"}
+    })").object();
+}
+
+const Source said{"said", "", "", "", "2026-12-14T09:12:00"};
 
 } // namespace
 
@@ -575,6 +636,395 @@ private slots:
     }
 };
 
+class WriterTests : public QObject {
+    Q_OBJECT
+private slots:
+    void journalLineShape() {
+        Board b;
+        const Result r = b.w().addFollowup("Sanne", QDate(2027, 1, 10), "Send quote for 40 seats", said, false, Actor{}, kToday);
+        QCOMPARE(r.status, QString("applied"));
+        const QJsonObject j = QJsonDocument::fromJson(b.journalLines().last().toUtf8()).object();
+        QVERIFY(j["id"].toString().startsWith("c-"));
+        QCOMPARE(j["id"].toString(), r.change);
+        QVERIFY(QRegularExpression("^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d([+-]\\d\\d:\\d\\d|Z)$").match(j["at"].toString()).hasMatch());
+        QCOMPARE(j["host"].toString(), QString("test"));
+        QCOMPARE(j["actor"].toString(), QString("cli"));
+        QCOMPARE(j["op"].toString(), QString("add_followup"));
+        QCOMPARE(j["status"].toString(), QString("applied"));
+        QCOMPARE(j["source"].toObject()["kind"].toString(), QString("said"));
+        const QJsonObject e = j["edits"].toArray().at(0).toObject();
+        QCOMPARE(e["file"].toString(), QString("people/sanne-bakker.md"));
+        QCOMPARE(e["subject"].toString(), QString("p-7f3k"));
+        QVERIFY(e["line"].toString().startsWith("k-"));
+        QCOMPARE(e["kind"].toString(), QString("followup"));
+        QCOMPARE(e["before"].toString(), QString());
+        QVERIFY(b.read("people/sanne-bakker.md").contains(e["after"].toString() + "\n"));
+        QCOMPARE(e["after"].toString(), "- [ ] 2027-01-10 Send quote for 40 seats [via:: said 2026-12-14 09:12] ^" + e["line"].toString());
+    }
+
+    void pastDueRefused() {
+        Board b;
+        const QString before = b.read("people/sanne-bakker.md");
+        const Result r = b.w().addFollowup("Sanne", QDate(2026, 12, 13), "Call back", said, false, Actor{}, kToday);
+        QCOMPARE(r.status, QString("refused"));
+        QCOMPARE(r.reason, QString("Sun 13 Dec 2026 is in the past"));
+        QCOMPARE(b.read("people/sanne-bakker.md"), before);
+        QCOMPARE(QJsonDocument::fromJson(b.journalLines().last().toUtf8()).object()["status"].toString(), QString("refused"));
+        QCOMPARE(b.w().addFollowup("Sanne", QDate(2026, 12, 13), "Call back", said, true, Actor{}, kToday).status, QString("applied"));
+    }
+
+    void echoInWords() {
+        Board b;
+        const Result r = b.w().addFollowup("Sanne", QDate(2027, 1, 10), "Send quote", said, false, Actor{}, kToday);
+        QVERIFY2(r.echo.contains("Sun 10 Jan 2027"), qPrintable(r.echo));
+    }
+
+    void createPersonSimilarGoesPending() {
+        Board b;
+        const QJsonObject jan{{"name", "Jan Smith"}};
+        const Result first = b.w().createPerson(jan, false, said, Actor{});
+        QCOMPARE(first.status, QString("pending"));
+        QCOMPARE(first.candidates.size(), 1);
+        QCOMPARE(first.candidates[0].toObject()["name"].toString(), QString("Jan Smit"));
+        Actor typed;
+        typed.interactive = false;
+        QCOMPARE(b.w().createPerson(jan, true, said, typed).status, QString("pending"));
+        QCOMPARE(b.peopleFiles().size(), 3);
+        const Result made = b.w().createPerson(jan, true, said, Actor{});
+        QCOMPARE(made.status, QString("applied"));
+        const QString text = b.read("people/jan-smith.md");
+        QVERIFY(text.contains("name: Jan Smith\n"));
+        QVERIFY(text.contains("distinct_from:\n  - p-j4n5\n"));
+        QVERIFY(QRegularExpression("^---\nid: p-[a-z0-9]{4}\n").match(text).hasMatch());
+        QVERIFY(text.endsWith("## Next\n\n## Facts\n\n## Timeline\n\n## Notes\n"));
+        // A new org by name gets its own file.
+        QCOMPARE(b.w().createPerson({{"name", "Lotte Visser"}, {"org", "Fernhill Studio"}, {"kind", "lead"}}, false, said, Actor{}).status, QString("applied"));
+        QVERIFY(b.read("orgs/fernhill-studio.md").contains("id: o-fernhill-studio\n"));
+        QVERIFY(b.read("people/lotte-visser.md").contains("org: o-fernhill-studio\n"));
+        QCOMPARE(b.w().createPerson({{"name", "Ingrid Holm"}, {"org", "acme"}}, false, said, Actor{}).status, QString("applied"));
+        QVERIFY(b.read("people/ingrid-holm.md").contains("org: o-acme\n"));
+    }
+
+    void lineGoneRefuses() {
+        Board b;
+        const Result r = b.w().addFollowup("Sanne", QDate(2027, 1, 10), "Send quote", said, false, Actor{}, kToday);
+        const QString line = QJsonDocument::fromJson(b.journalLines().last().toUtf8()).object()["edits"].toArray()[0].toObject()["line"].toString();
+        QString text = b.read("people/sanne-bakker.md");
+        text.remove(QRegularExpression("- \\[ \\] 2027-01-10 Send quote[^\n]*\n"));
+        put(b.dir.path(), "people/sanne-bakker.md", text.toUtf8());
+        const Result done = b.w().completeFollowup("Sanne", line, Actor{});
+        QCOMPARE(done.status, QString("refused"));
+        QCOMPARE(done.reason, QString("that line is gone"));
+        QCOMPARE(b.read("people/sanne-bakker.md"), text);
+        QVERIFY(r.ok());
+    }
+
+    void saveFailureLeavesNothingHalf() {
+        Board b;
+        const QString before = b.read("people/sanne-bakker.md");
+        QFile::setPermissions(b.dir.path() + "/people", QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+        const Result r = b.w().addFollowup("Sanne", QDate(2027, 1, 10), "Send quote", said, false, Actor{}, kToday);
+        QFile::setPermissions(b.dir.path() + "/people", QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        QCOMPARE(r.status, QString("failed"));
+        QVERIFY2(r.reason.contains("people/sanne-bakker.md"), qPrintable(r.reason));
+        QCOMPARE(b.read("people/sanne-bakker.md"), before);
+        QCOMPARE(QDir(b.dir.path() + "/people").entryList(QDir::Files | QDir::Hidden).size(), 3);
+    }
+
+    void snoozeTwice() {
+        Board b;
+        b.w().addFollowup("Sanne", QDate(2026, 12, 12), "Send quote", said, true, Actor{}, kToday);
+        const QString line = b.w().vault().byId("p-7f3k")->next.at(0).id;
+        QCOMPARE(b.w().snooze("Sanne", line, Actor{}, kToday).status, QString("applied"));
+        b.w().vault().refresh();
+        QCOMPARE(b.w().vault().byId("p-7f3k")->next.at(0).due, QDate(2026, 12, 15));
+        b.w().snooze("Sanne", line, Actor{}, kToday);
+        b.w().vault().refresh();
+        QCOMPARE(b.w().vault().byId("p-7f3k")->next.at(0).due, QDate(2026, 12, 21));
+    }
+
+    void clearDeckLateOnly() {
+        Board b;
+        for (int i = 0; i < 5; ++i)
+            b.w().addFollowup(i % 2 ? "Sanne" : "Jan Smit", QDate(2026, 12, 9 + i), QString("late %1").arg(i), said, true, Actor{}, kToday);
+        b.w().addFollowup("Sanne", kToday, "today one", said, false, Actor{}, kToday);
+        b.w().addFollowup("Jan Smit", kToday, "today two", said, false, Actor{}, kToday);
+        const Result r = b.w().clearDeck(false, Actor{}, kToday);
+        QCOMPARE(r.status, QString("applied"));
+        QCOMPARE(QJsonDocument::fromJson(b.journalLines().last().toUtf8()).object()["edits"].toArray().size(), 5);
+        b.w().vault().refresh();
+        const auto owed = b.w().vault().owed(kToday);
+        QCOMPARE(owed.size(), 2);
+        int moved = 0;
+        for (const Record &rec : b.w().vault().records())
+            for (const Task &t : rec.next)
+                moved += t.due == QDate(2026, 12, 21);
+        QCOMPARE(moved, 5);
+        QCOMPARE(b.w().clearDeck(true, Actor{}, kToday).echo, QString("Nothing is late."));
+        Board d;
+        d.w().addFollowup("Sanne", QDate(2026, 12, 1), "old", said, true, Actor{}, kToday);
+        QCOMPARE(d.w().clearDeck(true, Actor{}, kToday).status, QString("applied"));
+        QVERIFY(d.read("people/sanne-bakker.md").contains("- [-] 2026-12-01 old"));
+    }
+};
+
+class RecordTests : public QObject {
+    Q_OBJECT
+private slots:
+    void appliedSpecPayload() {
+        Board b;
+        const Result r = b.w().record(specPayload(), Actor{}, kToday);
+        QCOMPARE(r.status, QString("applied"));
+        QVERIFY2(r.echo.startsWith("Coffee with Sanne Bakker, follow-up Sun 10 Jan 2027"), qPrintable(r.echo));
+        QVERIFY2(r.echo.endsWith("Wants: quote for 40 seats (was about 25 seats)"), qPrintable(r.echo));
+        const PersonText p(b.read("people/sanne-bakker.md"));
+        const QStringList lines = p.lines();
+        const int timeline = int(lines.indexOf("## Timeline"));
+        QVERIFY(QRegularExpression("^- 2026-12-14 coffee: Wants a quote for 40 seats before 10 Jan\\. \\[via:: said 2026-12-14 09:12\\] \\^k-[a-z0-9]{4}$")
+                    .match(lines[timeline + 1]).hasMatch());
+        QVERIFY(QRegularExpression("^- \\[ \\] 2027-01-10 Send quote for 40 seats \\[via:: said 2026-12-14 09:12\\] \\^k-").match(lines[lines.indexOf("## Next") + 1]).hasMatch());
+        QVERIFY(p.text().contains("- Wants: about 25 seats → quote for 40 seats (2026-12-14) [via:: said 2026-12-14 09:12] ^k-42\n"));
+        const QJsonObject j = QJsonDocument::fromJson(b.journalLines().last().toUtf8()).object();
+        QCOMPARE(j["edits"].toArray().size(), 3);
+        QCOMPARE(b.journalLines().size(), 1);
+    }
+
+    void alreadyRecorded() {
+        Board b;
+        QJsonObject payload{{"who", "Sanne"}, {"entry", QJsonObject{{"type", "mail in"}, {"text", "Asked again"}}},
+                            {"source", QJsonObject{{"kind", "email"}, {"ref", "<CA+x12@acme.example>"}}}};
+        const Result first = b.w().record(payload, Actor{}, kToday);
+        QCOMPARE(first.status, QString("applied"));
+        const QString after = b.read("people/sanne-bakker.md");
+        const Result second = b.w().record(payload, Actor{}, kToday);
+        QCOMPARE(second.status, QString("already_recorded"));
+        QCOMPARE(second.change, first.change);
+        QCOMPARE(b.read("people/sanne-bakker.md"), after);
+        payload["who"] = "Jan Smit";
+        QCOMPARE(b.w().record(payload, Actor{}, kToday).status, QString("applied"));
+    }
+
+    void pendingWhenUnsure() {
+        Board b;
+        QJsonObject payload = specPayload();
+        payload["who"] = "Jan";
+        payload.remove("facts");
+        const QString smit = b.read("people/jan-smit.md"), vries = b.read("people/jan-de-vries.md");
+        const Result r = b.w().record(payload, Actor{}, kToday);
+        QCOMPARE(r.status, QString("pending"));
+        QCOMPARE(r.pending, r.change);
+        QCOMPARE(r.candidates.size(), 2);
+        QCOMPARE(b.read("people/jan-smit.md"), smit);
+        QCOMPARE(b.read("people/jan-de-vries.md"), vries);
+        QCOMPARE(b.w().journal().waiting().size(), 1);
+    }
+
+    void pendingSettledInteractive() {
+        Board b;
+        QJsonObject payload = specPayload();
+        payload["who"] = "Jan";
+        payload.remove("facts");
+        const Result r = b.w().record(payload, Actor{}, kToday);
+        payload["pending"] = r.pending;
+        payload["who"] = "p-j4n5";
+        const Result settled = b.w().record(payload, Actor{}, kToday);
+        QCOMPARE(settled.status, QString("applied"));
+        QVERIFY(b.read("people/jan-smit.md").contains("coffee: Wants a quote"));
+        QVERIFY(b.w().journal().waiting().isEmpty());
+    }
+
+    void typedCannotSettle() {
+        Board b;
+        QJsonObject payload = specPayload();
+        payload["who"] = "Jan";
+        payload.remove("facts");
+        const Result r = b.w().record(payload, Actor{}, kToday);
+        payload["pending"] = r.pending;
+        payload["who"] = "p-j4n5";
+        payload["source"] = QJsonObject{{"kind", "typed"}};
+        const Result typed = b.w().record(payload, Actor{}, kToday);
+        QCOMPARE(typed.status, QString("refused"));
+        QCOMPARE(typed.reason, QString("waiting for you to choose in Kin"));
+        Actor window;
+        window.interactive = false;
+        QCOMPARE(b.w().resolvePending(r.pending, "drop", window, kToday).status, QString("refused"));
+        QCOMPARE(b.w().journal().waiting().size(), 1);
+    }
+
+    void resolvePendingChoices() {
+        Board b;
+        QJsonObject payload = specPayload();
+        payload["who"] = "Jan";
+        payload.remove("facts");
+        const Result r = b.w().record(payload, Actor{}, kToday);
+        const Result made = b.w().resolvePending(r.pending, "new", Actor{}, kToday);
+        QCOMPARE(made.status, QString("applied"));
+        const QString jan = b.read("people/jan.md");
+        QVERIFY2(jan.contains("distinct_from:\n  - p-"), qPrintable(jan));
+        QVERIFY(jan.contains("p-j4n5") && jan.contains("p-jdv1"));
+        QVERIFY(jan.contains("coffee: Wants a quote"));
+        QVERIFY(b.w().journal().waiting().isEmpty());
+
+        payload["who"] = "Ja";   // three Jans now
+        payload["source"] = QJsonObject{{"kind", "said"}, {"quote", "another one"}};
+        const Result again = b.w().record(payload, Actor{}, kToday);
+        QCOMPARE(again.candidates.size(), 3);
+        QCOMPARE(again.status, QString("pending"));
+        const QStringList files = b.peopleFiles();
+        QCOMPARE(b.w().resolvePending(again.pending, "drop", Actor{}, kToday).status, QString("applied"));
+        QCOMPARE(b.peopleFiles(), files);
+        QVERIFY(b.w().journal().waiting().isEmpty());
+    }
+
+    void unknownCreatesWhenInteractive() {
+        Board b;
+        QJsonObject payload = specPayload();
+        payload["who"] = "Ingrid Holm";
+        const Result r = b.w().record(payload, Actor{}, kToday);
+        QCOMPARE(r.status, QString("applied"));
+        QVERIFY(b.read("people/ingrid-holm.md").contains("coffee: Wants a quote"));
+        QVERIFY(r.echo.endsWith("new in Kin"));
+    }
+
+    void unknownPendingWhenTyped() {
+        Board b;
+        QJsonObject payload = specPayload();
+        payload["who"] = "Ingrid Holm";
+        payload["source"] = QJsonObject{{"kind", "typed"}};
+        payload["confirm_new"] = true;
+        const Result r = b.w().record(payload, Actor{}, kToday);
+        QCOMPARE(r.status, QString("pending"));
+        QVERIFY(!QFile::exists(b.dir.path() + "/people/ingrid-holm.md"));
+        QCOMPARE(b.w().resolvePending(r.pending, "new", Actor{}, kToday).status, QString("applied"));
+        QVERIFY(b.read("people/ingrid-holm.md").contains("[via:: typed "));
+    }
+
+    void invalidPartRefusesWhole() {
+        Board b;
+        QJsonObject payload = specPayload();
+        payload["followups"] = QJsonArray{QJsonObject{{"due", "2027-01-10"}, {"text", "good"}}, QJsonObject{{"due", "2026-12-01"}, {"text", "past"}}};
+        payload["entry"] = QJsonObject{{"type", "lunch"}, {"text", "x"}};
+        const Result r = b.w().record(payload, Actor{}, kToday);
+        QCOMPARE(r.status, QString("refused"));
+        QVERIFY2(r.reason.contains("Tue 1 Dec 2026 is in the past") && r.reason.contains("\"lunch\" isn't an entry type"), qPrintable(r.reason));
+        QCOMPARE(b.read("people/sanne-bakker.md"), QString(sanneBefore));
+    }
+
+    void orgFactGoesOnOrg() {
+        Board b;
+        const Result r = b.w().record({{"who", "Acme"}, {"facts", QJsonArray{QJsonObject{{"key", "Office"}, {"value", "moving in March"}}}}}, Actor{}, kToday);
+        QCOMPARE(r.status, QString("applied"));
+        QVERIFY(b.read("orgs/acme.md").contains("## Facts\n- Office: moving in March [via:: said "));
+    }
+
+    void recordUnder100ms() {
+        Board b;
+        for (int i = 0; i < 300; ++i)
+            put(b.dir.path(), QString("people/gen-%1.md").arg(i),
+                person(QString("id: p-g%1\nname: Generated Person %1\nrhythm: 3w").arg(i, 3, 10, QChar('0')),
+                       "## Next\n- [ ] 2027-01-10 Something ^k-a1\n\n## Facts\n- Team: twelve ^k-a2\n\n## Timeline\n- 2026-11-10 call: talked ^k-a3\n\n## Notes\n"));
+        b.w().vault().refresh();
+        QElapsedTimer t;
+        t.start();
+        const Result r = b.w().record(specPayload(), Actor{}, kToday);
+        const qint64 ms = t.elapsed();
+        qInfo("record() with 300 people: %lld ms", ms);
+        QCOMPARE(r.status, QString("applied"));
+        QVERIFY2(ms < 100, qPrintable(QString::number(ms)));
+    }
+};
+
+class UndoTests : public QObject {
+    Q_OBJECT
+private slots:
+    void undoRecordGroup() {
+        Board b;
+        b.w().record(specPayload(), Actor{}, kToday);
+        const Result u = b.w().undo({}, -1, Actor{});
+        QCOMPARE(u.status, QString("applied"));
+        QCOMPARE(b.read("people/sanne-bakker.md"), QString(sanneBefore));
+    }
+
+    void undoOneEdit() {
+        Board b;
+        const Result r = b.w().record(specPayload(), Actor{}, kToday);
+        QCOMPARE(b.w().undo(r.change, 1, Actor{}).status, QString("applied"));   // the follow-up
+        const QString text = b.read("people/sanne-bakker.md");
+        QVERIFY(!text.contains("Send quote for 40 seats"));
+        QVERIFY(text.contains("coffee: Wants a quote"));
+        QVERIFY(text.contains("→ quote for 40 seats"));
+    }
+
+    void undoAfterLineMoved() {
+        Board b;
+        const Result r = b.w().addFollowup("Sanne", QDate(2027, 1, 10), "Send quote", said, false, Actor{}, kToday);
+        QString text = b.read("people/sanne-bakker.md");
+        const QString line = text.section('\n', text.split('\n').indexOf("## Next") + 1).section('\n', 0, 0);
+        text.remove(line + "\n");
+        text.replace("## Notes\n", "## Notes\n");
+        text.replace("## Next\n", "## Next\n- [ ] 2027-02-01 Hand written one\n- [ ] 2027-03-01 Another by hand\n");
+        text.replace("## Timeline\n", "## Timeline\n" + line + "\n");   // moved by hand, oddly
+        put(b.dir.path(), "people/sanne-bakker.md", text.toUtf8());
+        QCOMPARE(b.w().undo(r.change, -1, Actor{}).status, QString("applied"));
+        QString expected = text;
+        expected.remove(line + "\n");
+        QCOMPARE(b.read("people/sanne-bakker.md"), expected);
+    }
+
+    void undoConflict() {
+        Board b;
+        const Result r = b.w().record(specPayload(), Actor{}, kToday);
+        QString text = b.read("people/sanne-bakker.md");
+        text.replace("→ quote for 40 seats (2026-12-14)", "→ quote for 45 seats (2026-12-14)");
+        put(b.dir.path(), "people/sanne-bakker.md", text.toUtf8());
+        const Result u = b.w().undo(r.change, 2, Actor{});
+        QCOMPARE(u.status, QString("conflict"));
+        QCOMPARE(u.candidates.size(), 1);
+        QVERIFY(u.candidates[0].toObject()["now"].toString().contains("45 seats"));
+        QVERIFY(u.candidates[0].toObject()["undo"].toString().contains("- Wants: about 25 seats"));
+        QCOMPARE(b.read("people/sanne-bakker.md"), text);
+        QCOMPARE(b.w().undo(r.change, 2, Actor{}, true).status, QString("applied"));
+        QVERIFY(b.read("people/sanne-bakker.md").contains("- Wants: about 25 seats [via:: email <CA+x12@acme.example>] ^k-42\n"));
+    }
+
+    void redoIsUndoOfUndo() {
+        Board b;
+        b.w().record(specPayload(), Actor{}, kToday);
+        const QString after = b.read("people/sanne-bakker.md");
+        const Result u = b.w().undo({}, -1, Actor{});
+        QCOMPARE(b.w().undo(u.change, -1, Actor{}).status, QString("applied"));
+        QCOMPARE(b.read("people/sanne-bakker.md"), after);
+    }
+
+    void undoFactChange() {
+        Board b;
+        const Result r = b.w().setFact("Sanne", "Wants", "60 seats", said, Actor{}, kToday);
+        QCOMPARE(r.echo, QString("Sanne Bakker, Wants: 60 seats (was about 25 seats)"));
+        b.w().undo(r.change, -1, Actor{});
+        QVERIFY(b.read("people/sanne-bakker.md").contains("- Wants: about 25 seats [via:: email <CA+x12@acme.example>] ^k-42\n"));
+    }
+
+    void undoCreatePerson() {
+        Board b;
+        const Result r = b.w().createPerson({{"name", "Ingrid Holm"}}, false, said, Actor{});
+        QVERIFY(QFile::exists(b.dir.path() + "/people/ingrid-holm.md"));
+        QCOMPARE(b.w().undo(r.change, -1, Actor{}).status, QString("applied"));
+        QVERIFY(!QFile::exists(b.dir.path() + "/people/ingrid-holm.md"));
+        const Result again = b.w().createPerson({{"name", "Ingrid Holm"}}, false, said, Actor{});
+        put(b.dir.path(), "people/ingrid-holm.md", (b.read("people/ingrid-holm.md") + "Met at the fair.\n").toUtf8());
+        QCOMPARE(b.w().undo(again.change, -1, Actor{}).status, QString("conflict"));
+        QVERIFY(QFile::exists(b.dir.path() + "/people/ingrid-holm.md"));
+    }
+
+    void undoTwiceRefused() {
+        Board b;
+        const Result r = b.w().record(specPayload(), Actor{}, kToday);
+        b.w().undo(r.change, -1, Actor{});
+        QCOMPARE(b.w().undo(r.change, -1, Actor{}).status, QString("refused"));
+        QCOMPARE(b.w().undo(r.change, 0, Actor{}).status, QString("refused"));
+    }
+};
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     int failed = 0;
@@ -582,6 +1032,9 @@ int main(int argc, char **argv) {
     { PersonFileTests t; failed |= QTest::qExec(&t, argc, argv); }
     { DatesTests t; failed |= QTest::qExec(&t, argc, argv); }
     { VaultTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { WriterTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { RecordTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { UndoTests t; failed |= QTest::qExec(&t, argc, argv); }
     return failed;
 }
 

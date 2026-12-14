@@ -211,8 +211,9 @@ void Vault::refresh() {
             ++it;
         }
     }
-    if (changed || m_records.isEmpty())
+    if (changed || m_dirty || m_records.isEmpty())
         rebuild();
+    m_dirty = false;
 }
 
 void Vault::rebuild() {
