@@ -15,6 +15,18 @@ Item {
     readonly property var owed: expanded || backend.owed.length <= 6 ? backend.owed : backend.owed.slice(0, 5)
     readonly property int more: backend.owed.length - owed.length
     readonly property int leftCount: owed.length + (more > 0 ? 1 : 0) + backend.quiet.length
+    // The "how late, how long" column fits its longest entry in either list, so the
+    // names line up across both and no language loses the number to an ellipsis.
+    readonly property real whenWidth: {
+        let w = 0;
+        for (const o of page.owed)
+            w = Math.max(w, whenFont.advanceWidth(Words.late(o.late_days, translator.language)));
+        for (const q of backend.quiet)
+            w = Math.max(w, whenFont.advanceWidth(Words.since(q.days_since, translator.language)));
+        return Math.max(116, Math.min(220, Math.ceil(w) + 14));
+    }
+    Label { id: whenProbe; visible: false; font.pixelSize: theme.textSize + 2 }
+    FontMetrics { id: whenFont; font: whenProbe.font }
     property int sel: 0
     property bool inReview: false
     property int rsel: 0
@@ -167,6 +179,7 @@ Item {
                     Layout.leftMargin: 12
                     spacing: 12
                     Label {
+                        horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
                         text: qsTr("Tell Kin about someone, like: Sanne: coffee. Or ask your agent.")
                         color: theme.bright
@@ -174,6 +187,7 @@ Item {
                         wrapMode: Text.Wrap
                     }
                     Label {
+                        horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
                         text: qsTr("Kin keeps everything in plain files in %1. A sentence the short form doesn't cover goes to %2, which reads what it needs from your records; that goes to its model provider.").arg(Words.ltr(backend.where)).arg(backend.agentName)
                         color: theme.secondary
@@ -207,6 +221,7 @@ Item {
                         selected: !page.inReview && page.sel === index
                         marker: modelData.late_days > 0 ? "square" : ""
                         when: Words.late(modelData.late_days, translator.language)
+                        whenWidth: page.whenWidth
                         name: modelData.person.name
                         line: modelData.text
                         tag: Words.via(modelData.via, modelData.person.name, translator.language, backend.today)
@@ -221,6 +236,7 @@ Item {
                     Layout.leftMargin: 30
                     Layout.rightMargin: 12
                     Label {
+                        horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
                         text: {
                             const rest = backend.owed.slice(5);
@@ -271,6 +287,7 @@ Item {
                         selected: !page.inReview && page.sel === row
                         marker: "ring"
                         when: Words.since(modelData.days_since, translator.language)
+                        whenWidth: page.whenWidth
                         name: modelData.person.name
                         line: {
                             const last = qsTr("Last: %1, %2").arg(modelData.last.text.replace(/\.$/, "")).arg(Words.shortDate(modelData.last.date));
@@ -389,6 +406,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 20
                     Label {
+                        horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
                         text: {
                             const parts = [];

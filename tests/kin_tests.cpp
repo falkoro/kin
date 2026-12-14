@@ -706,6 +706,33 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void datePatternsMakeDates() {
+        // Date patterns are translated like text, so a word left unquoted ("d de MMM")
+        // would print a second day. Each must show the 4th once, and December.
+        const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
+        const QStringList patterns{"d MMM", "ddd d MMM", "dddd d MMMM", "ddd d MMM yyyy"};
+        const QDate date(2026, 12, 4);
+        QStringList problems;
+        for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
+            const QString code = file.completeBaseName();
+            const QJsonObject catalog = readCatalog(file.filePath());
+            const QLocale locale(code);
+            const QString day = locale.toString(4);
+            const QStringList months{locale.monthName(12, QLocale::ShortFormat), locale.monthName(12, QLocale::LongFormat),
+                                     locale.standaloneMonthName(12, QLocale::ShortFormat),
+                                     locale.standaloneMonthName(12, QLocale::LongFormat), locale.toString(12)};
+            for (const QString &pattern : patterns) {
+                if (!catalog.contains(pattern))
+                    continue;
+                const QString shown = locale.toString(date, catalog.value(pattern).toString());
+                const bool hasMonth = std::any_of(months.begin(), months.end(), [&](const QString &m) { return shown.contains(m); });
+                if (shown.count(day) != 1 || !hasMonth)
+                    problems << code + ": " + pattern + " shows " + shown;
+            }
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
     void windowLoadsWithoutWarnings() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;

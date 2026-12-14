@@ -82,6 +82,7 @@ ColumnLayout {
         spacing: 10
         Icon { name: Words.icon(block.group); color: theme.secondary }
         Label {
+            horizontalAlignment: Text.AlignLeft
             textFormat: Text.PlainText
             Layout.fillWidth: true
             text: Words.source(block.group, backend.today, translator.language)
@@ -99,6 +100,7 @@ ColumnLayout {
 
     // The sentence, or the mail's subject.
     Label {
+        horizontalAlignment: Text.AlignLeft
         textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.leftMargin: block.wide ? 12 : 0
@@ -122,6 +124,7 @@ ColumnLayout {
 
     // An import: one card at a time, with who in Kin it may be.
     Label {
+        horizontalAlignment: Text.AlignLeft
         textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: block.card !== null && !block.wide
@@ -134,6 +137,7 @@ ColumnLayout {
 
     // Waiting: which person was meant. Nothing is written until you choose.
     Label {
+        horizontalAlignment: Text.AlignLeft
         textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: block.waiting && !block.wide
@@ -170,6 +174,7 @@ ColumnLayout {
                     font.pixelSize: theme.textSize + 3
                 }
                 Label {
+                    horizontalAlignment: Text.AlignLeft
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: modelData.id === "" ? qsTr("adds a person called %1").arg(block.card ? block.card.name : block.group.who || "")
@@ -186,6 +191,7 @@ ColumnLayout {
 
     // The keys for the rest of an import.
     Label {
+        horizontalAlignment: Text.AlignLeft
         Layout.fillWidth: true
         visible: block.card !== null && !block.wide
         text: block.fresh > 0 ? qsTr("Enter: next card · Shift+A: add the %Ln who match no one", "", block.fresh) : qsTr("Enter: next card")
@@ -211,6 +217,7 @@ ColumnLayout {
             spacing: 12
             Label { Layout.preferredWidth: 100; text: qsTr("Import"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
             Label {
+                horizontalAlignment: Text.AlignLeft
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: qsTr("%Ln cards", "", (block.group.cards || []).length)
@@ -262,6 +269,7 @@ ColumnLayout {
 
     // A job the agent is on, or what came of it.
     Label {
+        horizontalAlignment: Text.AlignLeft
         Layout.fillWidth: true
         visible: block.job
         wrapMode: Text.Wrap
@@ -313,11 +321,12 @@ ColumnLayout {
                 anchors.rightMargin: block.wide ? 12 : 0
                 spacing: 12
                 Label {
+                    horizontalAlignment: Text.AlignLeft
                     Layout.preferredWidth: 100
                     text: Words.label(modelData)
                     color: theme.secondary
                     font.pixelSize: theme.textSize + 1
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                 }
                 Label {
                     visible: block.wide
@@ -328,6 +337,7 @@ ColumnLayout {
                     elide: Text.ElideRight
                 }
                 Label {
+                    horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
                     text: block.wide ? block.wideWords(modelData) : block.words(modelData)
                     textFormat: Text.StyledText

@@ -365,6 +365,17 @@ A correction from someone who speaks the language is welcome. The catalog
 tests in `kin_tests` fail when a string has no English entry, a catalog
 holds a string Kin no longer has, or a translation drops a placeholder.
 
+Dates are written through four Qt date patterns, `d MMM`, `ddd d MMM`,
+`dddd d MMMM` and `ddd d MMM yyyy`, which are translated like text, so each
+language orders the day and month its own way (`M月d日`, `d. MMM`). A test
+formats a date with every translated pattern and fails when one doesn't show
+the day once and the month.
+
+In a right-to-left language the window mirrors, and every cell in a row sets
+its alignment, so a name or line written left to right still lines up with
+the cells around it. A path inside a sentence is embedded left to right, so
+its slashes stay put.
+
 ## Tests
 
 `bin/test` builds and runs every suite offscreen:

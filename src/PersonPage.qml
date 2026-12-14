@@ -74,6 +74,7 @@ Item {
                 color: theme.bright
             }
             Label {
+                horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignBaseline
                 text: {
@@ -187,6 +188,7 @@ Item {
                                     font.pixelSize: theme.textSize + 2
                                 }
                                 Label {
+                                    horizontalAlignment: Text.AlignLeft
                                     Layout.fillWidth: true
                                     text: modelData.text
                                     color: modelData.state === "open" ? theme.text : theme.secondary
@@ -240,6 +242,7 @@ Item {
                                     font.pixelSize: theme.textSize + 2
                                 }
                                 Label {
+                                    horizontalAlignment: Text.AlignLeft
                                     id: text
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignTop
@@ -269,6 +272,7 @@ Item {
                     }
                     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: theme.rule }
                     Label {
+                        horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
                         Layout.leftMargin: 42
                         Layout.rightMargin: 12
@@ -345,6 +349,7 @@ Item {
                                             Layout.fillWidth: true
                                             spacing: 5
                                             Label {
+                                                horizontalAlignment: Text.AlignLeft
                                                 objectName: modelData.locked ? "privateFact" : ""
                                                 Layout.fillWidth: true
                                                 text: modelData.value
@@ -359,6 +364,7 @@ Item {
                                                 SourceTag { via: modelData.via || ""; person: page.p.name || "" }
                                             }
                                             Label {
+                                                horizontalAlignment: Text.AlignLeft
                                                 visible: (modelData.earlier || []).length > 0
                                                 Layout.fillWidth: true
                                                 text: qsTr("Before: %1").arg((modelData.earlier || []).join(qsTr(", then ")))
@@ -372,6 +378,7 @@ Item {
                                                 spacing: 8
                                                 Icon { name: "lock"; Layout.alignment: Qt.AlignTop }
                                                 Label {
+                                                    horizontalAlignment: Text.AlignLeft
                                                     Layout.fillWidth: true
                                                     text: qsTr("private, on this computer only; never sent to the server or an agent")
                                                     color: theme.secondary
@@ -423,6 +430,7 @@ Item {
                                         Layout.maximumWidth: side.width - 110
                                     }
                                     Label {
+                                        horizontalAlignment: Text.AlignLeft
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 10
                                         text: modelData[2]
@@ -442,6 +450,7 @@ Item {
                         spacing: 10
                         Icon { name: "lock"; Layout.alignment: Qt.AlignTop }
                         Label {
+                            horizontalAlignment: Text.AlignLeft
                             Layout.fillWidth: true
                             text: qsTr("Agents can read everything here except locked facts. What an agent reads goes to its model provider.")
                             color: theme.secondary
@@ -481,6 +490,7 @@ Item {
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
             Label {
+                horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
                 text: qsTr("Merge someone into %1").arg(page.p.name || "")
                 font.bold: true
@@ -489,6 +499,7 @@ Item {
                 wrapMode: Text.Wrap
             }
             Label {
+                horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
                 text: qsTr("Their lines, facts and private facts move here, and their file goes. Undo puts them back.")
                 color: theme.secondary
@@ -556,6 +567,7 @@ Item {
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
             Label {
+                horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
                 text: qsTr("Forget %1?").arg(page.p.name || "")
                 font.bold: true
@@ -564,13 +576,14 @@ Item {
                 wrapMode: Text.Wrap
             }
             Label {
+                horizontalAlignment: Text.AlignLeft
                 objectName: "forgetWarning"
                 Layout.fillWidth: true
                 text: {
                     const gone = qsTr("Their file, every line about them and their private facts are taken out of Kin, and this can't be undone.");
                     if (!backend.remote)
                         return gone;
-                    const until = new Date(Words.parse(backend.today).getTime() + 30 * 86400000).toLocaleDateString(Qt.locale(), "ddd d MMM yyyy");
+                    const until = new Date(Words.parse(backend.today).getTime() + 30 * 86400000).toLocaleDateString(Qt.locale(), qsTr("ddd d MMM yyyy"));
                     return qsTr("%1 The server's nightly backups keep them until %2.").arg(gone).arg(until);
                 }
                 color: theme.text

@@ -17,17 +17,17 @@ function isoDay(d) {
 
 function shortDate(iso) {
     const d = parse(iso);
-    return d ? Qt.locale().toString(d, "d MMM") : "";
+    return d ? Qt.locale().toString(d, qsTr("d MMM")) : "";
 }
 
 function dayDate(iso) {
     const d = parse(iso);
-    return d ? Qt.locale().toString(d, "ddd d MMM") : "";
+    return d ? Qt.locale().toString(d, qsTr("ddd d MMM")) : "";
 }
 
 function longDate(iso) {
     const d = parse(iso);
-    return d ? Qt.locale().toString(d, "dddd d MMMM") : "";
+    return d ? Qt.locale().toString(d, qsTr("dddd d MMMM")) : "";
 }
 
 function time(iso) {
@@ -46,7 +46,7 @@ function when(iso, today) {
         return Qt.locale().toString(d, "HH:mm");
     if (days >= 1 && days < 7)
         return Qt.locale().toString(d, "dddd HH:mm");
-    return qsTr("%1, %2").arg(Qt.locale().toString(d, "d MMM")).arg(Qt.locale().toString(d, "HH:mm"));
+    return qsTr("%1, %2").arg(Qt.locale().toString(d, qsTr("d MMM"))).arg(Qt.locale().toString(d, "HH:mm"));
 }
 
 // "today", "tomorrow", "Thu 17 Dec"
@@ -157,13 +157,15 @@ function device(actor) {
     return parts.length > 1 ? parts[1] : "";
 }
 
+// A path or address inside a translated sentence, kept left to right so a
+// right-to-left language doesn't move its slashes. Qt's text layout ignores
+// the isolate marks (U+2066, U+2069), so this embeds instead.
+function ltr(text) {
+    return "\u202A" + text + "\u202C";
+}
+
 // A line's [via:: …] in words: "you told Claude, 4 Dec", "typed in Kin, 30 Nov",
 // "email from Wouter".
-// A path or address inside a translated sentence, kept left to right so a
-// right-to-left language doesn't move its slashes.
-function ltr(text) {
-    return "\u2066" + text + "\u2069";
-}
 
 function via(text, person, language, today) {
     const m = /^(\w+)\s*(.*)$/.exec(text || "");

@@ -180,13 +180,14 @@ Item {
                 visible: page.group !== null
 
                 Label {
+                    horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
                     textFormat: Text.StyledText
                     text: {
                         if (!page.group)
                             return "";
                         const by = qsTr("by %1, %2").arg(Words.agent(page.group.actor, translator.language)).arg(Words.when(page.group.at, backend.today, translator.language));
-                        const what = page.item ? qsTr("%1 on %2").arg(Words.label(page.item)).arg(page.item.name || "")
+                        const what = page.item ? Words.label(page.item) + " · " + (page.item.name || "")
                                                : qsTr("Waiting: which %1?").arg(page.group.who || "");
                         return "<b>" + what.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b>&nbsp;&nbsp;<font color=\"" + theme.secondary + "\">" + by + "</font>";
                     }
@@ -195,6 +196,7 @@ Item {
                     wrapMode: Text.Wrap
                 }
                 Label {
+                    horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
                     Layout.topMargin: 12
                     visible: text !== ""
@@ -203,7 +205,7 @@ Item {
                             return "";
                         const path = backend.remote ? page.item.file : backend.where + "/" + page.item.file;
                         const under = page.section(page.item.kind);
-                        return under ? qsTr("In %1, under %2").arg(path).arg(under) : qsTr("In %1").arg(path);
+                        return under ? qsTr("In %1, under %2").arg(Words.ltr(path)).arg(under) : qsTr("In %1").arg(Words.ltr(path));
                     }
                     color: theme.secondary
                     font.pixelSize: theme.textSize + 1
@@ -231,6 +233,7 @@ Item {
                 }
 
                 Label {
+                    horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
                     Layout.topMargin: 26
                     visible: call.text !== ""
@@ -254,6 +257,7 @@ Item {
                     elide: Text.ElideRight
                 }
                 Label {
+                    horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
                     Layout.topMargin: 26
                     text: page.item && page.item.kind === "refused"

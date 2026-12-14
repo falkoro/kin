@@ -158,7 +158,7 @@ Item {
             Layout.rightMargin: 12
             spacing: 0
             Repeater {
-                model: [[qsTr("Name"), 210], [qsTr("Kind"), 130], [qsTr("Org"), 196], [qsTr("Last contact"), 154], [qsTr("Rhythm"), 166], [qsTr("Next follow-up"), -1]]
+                model: [[qsTr("Name"), 210], [qsTr("Kind"), 150], [qsTr("Org"), 176], [qsTr("Last contact"), 154], [qsTr("Rhythm"), 166], [qsTr("Next follow-up"), -1]]
                 delegate: Label {
                     required property var modelData
                     Layout.preferredWidth: modelData[1]
@@ -197,6 +197,9 @@ Item {
                 readonly property var entry: index < page.rows.length ? page.rows[index] : null
                 readonly property var p: entry ? entry.person : null
                 readonly property var due: p && p.next ? p.next : null
+                // Cells align explicitly so right to left mirrors them all, whatever
+                // direction a name is written in.
+                readonly property bool rtl: LayoutMirroring.enabled
                 width: list.width
                 height: 40
                 color: page.sel === index ? theme.rule : "transparent"
@@ -233,23 +236,29 @@ Item {
                         color: theme.bright
                         font.pixelSize: theme.textSize + 2
                         elide: Text.ElideRight
-                        rightPadding: 12
+                        horizontalAlignment: Text.AlignLeft
+                        leftPadding: row.rtl ? 12 : 0
+                        rightPadding: row.rtl ? 0 : 12
                     }
                     Label {
-                        Layout.preferredWidth: 130
+                        Layout.preferredWidth: 150
                         text: row.p ? Words.kind(row.p.kind, backend.kinds, translator.language) : ""
                         color: theme.text
                         font.pixelSize: theme.textSize + 2
                         elide: Text.ElideRight
-                        rightPadding: 12
+                        horizontalAlignment: Text.AlignLeft
+                        leftPadding: row.rtl ? 12 : 0
+                        rightPadding: row.rtl ? 0 : 12
                     }
                     Label {
-                        Layout.preferredWidth: 196
+                        Layout.preferredWidth: 176
                         text: row.p && row.p.org ? row.p.org.name : ""
                         color: theme.text
                         font.pixelSize: theme.textSize + 2
                         elide: Text.ElideRight
-                        rightPadding: 12
+                        horizontalAlignment: Text.AlignLeft
+                        leftPadding: row.rtl ? 12 : 0
+                        rightPadding: row.rtl ? 0 : 12
                     }
                     Item {
                         Layout.preferredWidth: 154
@@ -257,7 +266,8 @@ Item {
                         readonly property bool quiet: row.p !== null && page.quietIds.indexOf(row.p.id) >= 0
                         Rectangle {
                             visible: parent.quiet
-                            x: -16
+                            anchors.right: parent.left
+                            anchors.rightMargin: 9
                             anchors.verticalCenter: parent.verticalCenter
                             width: 7
                             height: 7
@@ -268,7 +278,10 @@ Item {
                         }
                         Label {
                             anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - 12
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.rightMargin: 12
+                            horizontalAlignment: Text.AlignLeft
                             text: row.p ? Words.ago(row.p.last_contact ? row.p.last_contact.date : "", backend.today, translator.language) : ""
                             color: parent.quiet ? theme.bright : theme.text
                             font.pixelSize: theme.textSize + 2
@@ -281,7 +294,9 @@ Item {
                         color: theme.text
                         font.pixelSize: theme.textSize + 2
                         elide: Text.ElideRight
-                        rightPadding: 12
+                        horizontalAlignment: Text.AlignLeft
+                        leftPadding: row.rtl ? 12 : 0
+                        rightPadding: row.rtl ? 0 : 12
                     }
                     // A search hit's line, or the next follow-up.
                     Item {
@@ -289,7 +304,8 @@ Item {
                         Layout.fillHeight: true
                         Rectangle {
                             visible: row.due !== null && row.due.late && !(row.entry && row.entry.line)
-                            x: -16
+                            anchors.right: parent.left
+                            anchors.rightMargin: 9
                             anchors.verticalCenter: parent.verticalCenter
                             width: 7
                             height: 7
@@ -310,6 +326,7 @@ Item {
                             }
                             Label {
                                 width: parent.width - (dueWords.visible ? dueWords.width + 10 : 0)
+                                horizontalAlignment: Text.AlignLeft
                                 text: row.entry && row.entry.line ? row.entry.line : row.due ? row.due.text : ""
                                 color: row.entry && row.entry.line ? theme.secondary : theme.text
                                 font.pixelSize: theme.textSize + 2
