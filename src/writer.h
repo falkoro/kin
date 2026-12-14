@@ -28,6 +28,7 @@ struct Result {
 class Writer {
 public:
     Writer(const QString &folder, const QString &host, const QString &lockDirectory);
+    static QString lockPath(const QString &folder, const QString &lockDirectory);   // the lock every write takes
     Vault &vault() { return m_vault; }
     Journal &journal() { return m_journal; }
     QString folder() const { return m_folder; }

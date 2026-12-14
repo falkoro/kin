@@ -1,0 +1,7 @@
+.git
+.github
+.env
+build
+build-*
+data
+tests

@@ -10,6 +10,7 @@
 #include "journal.h"
 #include "lint.h"
 #include "privatestore.h"
+#include "server.h"
 #include "settings.h"
 #include "shortform.h"
 #include "personfile.h"
@@ -1587,6 +1588,75 @@ private slots:
     }
 };
 
+class BackupTests : public QObject {
+    Q_OBJECT
+    QTemporaryDir m_cache;
+
+    static void write(const QString &path, const QByteArray &data) {
+        QDir().mkpath(QFileInfo(path).path());
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(data);
+    }
+    static QMap<QString, QByteArray> tree(const QString &root) {
+        QMap<QString, QByteArray> out;
+        QDirIterator it(root, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            QFile f(it.next());
+            if (f.open(QIODevice::ReadOnly))
+                out[QDir(root).relativeFilePath(f.fileName())] = f.readAll();
+        }
+        return out;
+    }
+
+private slots:
+    void initTestCase() { qputenv("XDG_CACHE_HOME", m_cache.path().toUtf8()); }
+
+    void copiesAndPrunes() {
+        QTemporaryDir data;
+        write(data.path() + "/Kin/people/sanne-bakker.md", "---\nid: p-7f3k\nname: Sanne Bakker\n---\n");
+        write(data.path() + "/Kin/.kin/changes-server.jsonl", "{\"id\":\"c-1\"}\n");
+        write(data.path() + "/Kin/kin.toml", "[kinds]\n");
+        QDate day(2026, 11, 1);
+        for (int i = 0; i < 32; ++i, day = day.addDays(1))
+            write(data.path() + "/backups/" + day.toString(Qt::ISODate) + "/kin.toml", "old");
+        QString error;
+        const QString written = backupNow(data.path(), QDate(2026, 12, 14), 30, &error);
+        QCOMPARE(error, QString());
+        QCOMPARE(written, data.path() + "/backups/2026-12-14");
+        const QStringList left = QDir(data.path() + "/backups").entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name);
+        QCOMPARE(left.size(), 30);
+        QCOMPARE(left.first(), QString("2026-11-04"));
+        QCOMPARE(left.last(), QString("2026-12-14"));
+        QCOMPARE(tree(written), tree(data.path() + "/Kin"));
+        QCOMPARE(tree(written).size(), 3);
+    }
+
+    void skipsExistingDay() {
+        QTemporaryDir data;
+        write(data.path() + "/Kin/kin.toml", "new");
+        write(data.path() + "/backups/2026-12-14/kin.toml", "earlier today");
+        QString error;
+        QCOMPARE(backupNow(data.path(), QDate(2026, 12, 14), 30, &error), QString());
+        QCOMPARE(error, QString());
+        QCOMPARE(tree(data.path() + "/backups/2026-12-14")["kin.toml"], QByteArray("earlier today"));
+    }
+
+    void noPrivateInBackup() {
+        QTemporaryDir data;
+        write(data.path() + "/Kin/people/sanne-bakker.md", "---\nid: p-7f3k\n---\n");
+        write(data.path() + "/private/p-7f3k.md", "Kromme Nieuwegracht 12");
+        write(data.path() + "/tokens", "laptop abc 2026-12-14T00:00:00Z\n");
+        QVERIFY(QFile::link(data.path() + "/private", data.path() + "/Kin/people/elsewhere"));
+        const QString written = backupNow(data.path(), QDate(2026, 12, 14));
+        QVERIFY(!written.isEmpty());
+        for (const QByteArray &content : tree(data.path() + "/backups")) {
+            QVERIFY(!content.contains("Kromme Nieuwegracht"));
+            QVERIFY(!content.contains("laptop abc"));
+        }
+    }
+};
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     int failed = 0;
@@ -1604,6 +1674,7 @@ int main(int argc, char **argv) {
     { SettingsTests t; failed |= QTest::qExec(&t, argc, argv); }
     { ShortFormTests t; failed |= QTest::qExec(&t, argc, argv); }
     { AgentTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { BackupTests t; failed |= QTest::qExec(&t, argc, argv); }
     return failed;
 }
 

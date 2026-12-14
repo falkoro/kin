@@ -64,6 +64,7 @@ const char *usage =
     "  kin serve [--data DIR] [--port 7350] [--bind 127.0.0.1]\n"
     "  kin token add|revoke <device> [--data DIR], kin token list\n"
     "  kin health [--url URL]\n"
+    "  kin backup [--data DIR]             today's copy of the folder, as the server makes each night\n"
     "  kin --help | --version\n"
     "\n"
     "With --json every command prints JSON. Exit 0 on success; 1 with the reason\n"
@@ -379,16 +380,17 @@ int tellCommand(Dispatch &dispatch, const QStringList &args) {
         return fail("can't write the job in " + AgentJobs::defaultDirectory());
     // runQueue returns at once while another runner holds the queue; trying
     // again each time covers a runner that let go just after this job came.
-    std::optional<Job> job;
-    while ((job = jobs.job(id)) && job->status != "done") {
+    while (true) {
         jobs.runQueue(QCoreApplication::applicationFilePath(), dispatch.settings(), dispatch, today());
-        if ((job = jobs.job(id)) && job->status != "done")
-            QThread::msleep(250);
+        const std::optional<Job> job = jobs.job(id);
+        if (!job)
+            return fail("the job " + id + " is gone");
+        if (job->status == "done") {
+            out(printed(job->toJson(), json, jobLine(*job)));
+            return job->outcome == "applied" || job->outcome == "asked" ? 0 : 1;
+        }
+        QThread::msleep(250);
     }
-    if (!job)
-        return fail("the job " + id + " is gone");
-    out(printed(job->toJson(), json, jobLine(*job)));
-    return job->outcome == "applied" || job->outcome == "asked" ? 0 : 1;
 }
 
 int jobsCommand(Dispatch &dispatch, const QStringList &args) {
@@ -420,7 +422,7 @@ bool wantsWindow(const QStringList &args) {
 }
 
 bool isCommand(const QStringList &args) {
-    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "tell", "jobs", "skill", "mcp", "serve", "token", "health"}.contains(args.first()));
+    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "tell", "jobs", "skill", "mcp", "serve", "token", "health", "backup"}.contains(args.first()));
 }
 
 int runCli(const QStringList &args) {
@@ -449,6 +451,8 @@ int runCli(const QStringList &args) {
         return runToken(args.mid(1));
     if (command == "health")
         return runHealth(args.mid(1));
+    if (command == "backup")
+        return runBackup(args.mid(1));
     Dispatch dispatch = Dispatch::fromEnvironment();
     if (command == "private")
         return privateCommand(dispatch, args.mid(1));

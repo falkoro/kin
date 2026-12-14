@@ -6,7 +6,9 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
+#include <QDirIterator>
 #include <QJsonDocument>
+#include <QLockFile>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRandomGenerator>
@@ -300,6 +302,53 @@ QString Tokens::device(const QByteArray &bearer) const {
 
 // --- Kin over HTTP ----------------------------------------------------------
 
+QString serverLockDirectory() { return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/kin"; }
+
+QString backupNow(const QString &data, QDate day, int keep, QString *error) {
+    QString ignored;
+    QString &why = error ? *error : ignored;
+    why.clear();
+    const QString root = data + "/backups", name = day.toString(Qt::ISODate), target = root + '/' + name;
+    if (QFileInfo::exists(target))
+        return {};
+    QDir().mkpath(root);
+    QDir().mkpath(serverLockDirectory());
+    QLockFile lock(Writer::lockPath(data + "/Kin", serverLockDirectory()));
+    if (!lock.tryLock(30000)) {
+        why = "a write held Kin's folder for 30 seconds";
+        return {};
+    }
+    // Copied whole into a temporary folder first, so a backup that's there
+    // is always complete. Links are skipped: one could point anywhere.
+    const QString temporary = root + "/.tmp-" + name, source = data + "/Kin";
+    QDir(temporary).removeRecursively();
+    QDir().mkpath(temporary);
+    QDirIterator it(source, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QFileInfo info = it.nextFileInfo();
+        const QString to = temporary + '/' + QDir(source).relativeFilePath(info.filePath());
+        if (info.isSymLink())
+            continue;
+        if (info.isDir() ? !QDir().mkpath(to) : !QFile::copy(info.filePath(), to)) {
+            why = "can't copy " + info.filePath() + " to " + to;
+            QDir(temporary).removeRecursively();
+            return {};
+        }
+    }
+    if (!QDir().rename(temporary, target)) {
+        why = "can't rename " + temporary + " to " + target;
+        QDir(temporary).removeRecursively();
+        return {};
+    }
+    lock.unlock();
+
+    static const QRegularExpression dated("^\\d{4}-\\d{2}-\\d{2}$");
+    QStringList days = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name).filter(dated);
+    while (days.size() > keep)
+        QDir(root + '/' + days.takeFirst()).removeRecursively();
+    return target;
+}
+
 namespace {
 
 QString dataFolder(const QString &given) {
@@ -324,7 +373,7 @@ Response json(int status, const QJsonObject &body, QList<QPair<QByteArray, QByte
 class KinServer {
 public:
     KinServer(const QString &data)
-        : m_writer(data + "/Kin", hostName(), QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/kin"),
+        : m_writer(data + "/Kin", hostName(), serverLockDirectory()),
           m_tokens(data + "/tokens") {}
 
     Writer &writer() { return m_writer; }
@@ -486,6 +535,25 @@ int fail(const QString &message) {
     return 1;
 }
 
+// Each night at 03:15 local time. A failed night is logged and tried again
+// the next night; the day's folder isn't there, so nothing is lost.
+void scheduleBackups(const QString &data) {
+    const QDateTime now = QDateTime::currentDateTime();
+    QDateTime next(now.date(), QTime(3, 15));
+    if (next <= now)
+        next = next.addDays(1);
+    QTimer::singleShot(std::max<qint64>(1000, now.msecsTo(next)), qApp, [data] {
+        QString error;
+        const QString written = backupNow(data, today(), 30, &error);
+        if (!written.isEmpty())
+            printf("Backed up to %s\n", qPrintable(written));
+        else if (!error.isEmpty())
+            fprintf(stderr, "kin: the nightly backup failed: %s; trying again tomorrow night\n", qPrintable(error));
+        fflush(stdout);
+        scheduleBackups(data);
+    });
+}
+
 } // namespace
 
 int runServe(const QStringList &args) {
@@ -515,6 +583,7 @@ int runServe(const QStringList &args) {
     if (kin->tokens().list().isEmpty())
         printf("No device tokens yet. Add one with: kin token add <device>\n");
     fflush(stdout);
+    scheduleBackups(data);
     return QCoreApplication::exec();
 }
 
@@ -570,5 +639,24 @@ int runHealth(const QStringList &args) {
     if (!j["ok"].toBool())
         return fail("Kin at " + url + " isn't answering (" + reply->errorString() + ")");
     printf("Kin %s at %s: %d people\n", qPrintable(j["version"].toString()), qPrintable(url), j["people"].toInt());
+    return 0;
+}
+
+int runBackup(const QStringList &args) {
+    QStringList rest;
+    QString error;
+    const QHash<QString, QString> o = options(args, &rest, &error);
+    if (!error.isEmpty() || !rest.isEmpty())
+        return fail("kin backup takes --data DIR");
+    const QString data = QDir(dataFolder(o.value("data"))).absolutePath();
+    if (!QFileInfo(data + "/Kin").isDir())
+        return fail("there is no Kin folder in " + data);
+    const QString written = backupNow(data, today(), 30, &error);
+    if (!error.isEmpty())
+        return fail(error);
+    if (written.isEmpty())
+        printf("Today's backup is there already: %s\n", qPrintable(data + "/backups/" + today().toString(Qt::ISODate)));
+    else
+        printf("Backed up to %s\n", qPrintable(written));
     return 0;
 }

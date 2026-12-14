@@ -265,6 +265,18 @@ class ServerTests(Served):
                                  {"type": "http", "url": self.base + "/mcp", "headers": {"Authorization": "Bearer " + self.token}}])
         self.assertIn("~/.claude.json", json.loads(r.stdout)["token_note"])
 
+    def test_backup_command(self):
+        r = subprocess.run([KIN, "backup", "--data", str(self.data)], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        today = self.data / "backups/2026-12-14"
+        self.assertEqual(r.stdout, f"Backed up to {today}\n")
+        self.assertEqual((today / "people/sanne-bakker.md").read_bytes(), (self.folder / "people/sanne-bakker.md").read_bytes())
+        again = subprocess.run([KIN, "backup", "--data", str(self.data)], env=self.env, capture_output=True, text=True)
+        self.assertEqual((again.returncode, again.stdout), (0, f"Today's backup is there already: {today}\n"))
+        status, forgot = self.api("forget", {"person": "Jan Smit", "yes": True})
+        self.assertEqual((status, forgot["backups_until"]), (200, "2027-01-13"))
+        self.assertIn("stays in the nightly backups until Wed 13 Jan 2027", forgot["echo"])
+
     def test_actor_names_device(self):
         env = self.client_env()
         subprocess.run([KIN, "fact", "Jan Smit", "Drives", "a van"], env=env, capture_output=True, check=True)

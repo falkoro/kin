@@ -1,0 +1,23 @@
+# Kin's server on this computer only: the port is on 127.0.0.1, and other
+# computers reach it through a tunnel or an SSH forward. Settings are in .env
+# (see .env.example). The data folder must exist and belong to KIN_UID first.
+services:
+  kin:
+    build: .
+    image: kin:local
+    user: "${KIN_UID:-1000}:${KIN_GID:-1000}"
+    init: true   # so a stop reaches kin at once
+    environment:
+      TZ: "${KIN_TZ:-UTC}"
+    ports:
+      - "127.0.0.1:${KIN_PORT:-7350}:7350"
+    volumes:
+      - "${KIN_DATA:-./data}:/data"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "kin", "health", "--url", "http://127.0.0.1:7350"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+      start_interval: 1s

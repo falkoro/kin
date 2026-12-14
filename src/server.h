@@ -61,6 +61,14 @@ private:
     QString m_file;
 };
 
+// Copies <data>/Kin to <data>/backups/<YYYY-MM-DD>/ (through .tmp-<date>,
+// then a rename) under the write lock, skips a day that is there already,
+// and keeps the newest `keep`. Returns the folder written, or "" when it
+// skipped the day or failed (then *error says why).
+QString backupNow(const QString &data, QDate day, int keep = 30, QString *error = nullptr);
+QString serverLockDirectory();            // $XDG_CACHE_HOME/kin, where kin serve and kin backup lock the folder
+
 int runServe(const QStringList &args);    // kin serve [--data DIR] [--port 7350] [--bind 127.0.0.1]
 int runToken(const QStringList &args);    // kin token add|list|revoke <device> [--data DIR]
 int runHealth(const QStringList &args);   // kin health [--url U]
+int runBackup(const QStringList &args);   // kin backup [--data DIR]

@@ -44,3 +44,12 @@ jobs:
         run: |
           su tester -c 'cmake -S . -B build-headless -DKIN_WINDOW=OFF -DCMAKE_BUILD_TYPE=Release && cmake --build build-headless -j"$(nproc)"'
           su tester -c 'LANG=en_US.UTF-8 ctest --test-dir build-headless --output-on-failure --no-tests=error'
+
+  container:
+    name: Server image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image and run it as compose.yaml does
+        run: tests/container_test.sh

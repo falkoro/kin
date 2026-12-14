@@ -159,10 +159,13 @@ bool Writer::Files::exists(const QString &path) const {
 }
 
 Writer::Writer(const QString &folder, const QString &host, const QString &lockDirectory)
-    : m_folder(folder), m_vault(folder), m_journal(folder, host) {
+    : m_folder(folder), m_lockPath(lockPath(folder, lockDirectory)), m_vault(folder), m_journal(folder, host) {
     QDir().mkpath(lockDirectory);
+}
+
+QString Writer::lockPath(const QString &folder, const QString &lockDirectory) {
     const QByteArray key = QFileInfo(folder).absoluteFilePath().toUtf8();
-    m_lockPath = lockDirectory + '/' + QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex() + ".lock";
+    return lockDirectory + '/' + QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex() + ".lock";
 }
 
 Change Writer::start(const QString &op, const Actor &actor, const Source &source, const QJsonObject &call) const {
