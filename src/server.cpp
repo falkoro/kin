@@ -20,7 +20,9 @@
 #include <QTimeZone>
 #include <QTimer>
 #include <cstdio>
+#include <fcntl.h>
 #include <memory>
+#include <unistd.h>
 #include <unordered_map>
 
 #include "commands.h"
@@ -304,6 +306,16 @@ QString Tokens::device(const QByteArray &bearer) const {
 
 QString serverLockDirectory() { return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/kin"; }
 
+// QFile::copy synced every file to disk on its own, which at 20,000 files held
+// the write lock for most of a minute; backupNow syncs the whole copy once.
+static bool copyBytes(const QString &from, const QString &to) {
+    QFile in(from), out(to);
+    if (!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        return false;
+    const QByteArray bytes = in.readAll();
+    return in.error() == QFileDevice::NoError && out.write(bytes) == bytes.size() && out.flush();
+}
+
 QString backupNow(const QString &data, QDate day, int keep, QString *error) {
     QString ignored;
     QString &why = error ? *error : ignored;
@@ -329,11 +341,20 @@ QString backupNow(const QString &data, QDate day, int keep, QString *error) {
         const QString to = temporary + '/' + QDir(source).relativeFilePath(info.filePath());
         if (info.isSymLink())
             continue;
-        if (info.isDir() ? !QDir().mkpath(to) : !QFile::copy(info.filePath(), to)) {
+        if (info.isDir() ? !QDir().mkpath(to) : !copyBytes(info.filePath(), to)) {
             why = "can't copy " + info.filePath() + " to " + to;
             QDir(temporary).removeRecursively();
             return {};
         }
+    }
+    const int fd = ::open(QFile::encodeName(temporary).constData(), O_RDONLY | O_DIRECTORY);
+    const bool synced = fd >= 0 && ::syncfs(fd) == 0;
+    if (fd >= 0)
+        ::close(fd);
+    if (!synced) {
+        why = "can't write " + temporary + " to disk";
+        QDir(temporary).removeRecursively();
+        return {};
     }
     if (!QDir().rename(temporary, target)) {
         why = "can't rename " + temporary + " to " + target;
