@@ -1436,10 +1436,12 @@ private slots:
         QVERIFY(none.server.isEmpty());
         QCOMPARE(none.model, QString("haiku"));
         QCOMPARE(none.maxBudgetUsd, 0.05);
-        put(dir.path(), "kin.toml", "[server]\nurl = \"http://127.0.0.1:7350/\"\n[agent]\nmodel = \"sonnet\"\n");
+        QVERIFY(!none.ownSettings);
+        put(dir.path(), "kin.toml", "[server]\nurl = \"http://127.0.0.1:7350/\"\n[agent]\nmodel = \"sonnet\"\nown_settings = true\n");
         const ClientSettings some = ClientSettings::read(dir.path() + "/kin.toml");
         QCOMPARE(some.server, QString("http://127.0.0.1:7350"));
         QCOMPARE(some.model, QString("sonnet"));
+        QVERIFY(some.ownSettings);
 
         const FolderSettings defaults = FolderSettings::read(dir.path() + "/missing.toml");
         QStringList keys;
@@ -1503,14 +1505,17 @@ class AgentTests : public QObject {
 private slots:
     void argumentsMatchDesign() {
         qunsetenv("ANTHROPIC_API_KEY");
-        const ClientSettings settings;
+        ClientSettings settings;
         const QStringList a = AgentJobs::arguments(settings, "/jobs/j-1.mcp.json", "PROMPT");
-        QCOMPARE(a, (QStringList{"-p", "--strict-mcp-config", "--mcp-config", "/jobs/j-1.mcp.json", "--tools", "",
-                                 "--allowedTools", "mcp__kin__*", "--no-session-persistence", "--output-format", "stream-json",
-                                 "--verbose", "--model", "haiku", "--append-system-prompt", "PROMPT"}));
+        QCOMPARE(a, (QStringList{"-p", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", "/jobs/j-1.mcp.json",
+                                 "--tools", "", "--allowedTools", "mcp__kin__*", "--no-session-persistence", "--output-format",
+                                 "stream-json", "--verbose", "--model", "haiku", "--append-system-prompt", "PROMPT"}));
         qputenv("ANTHROPIC_API_KEY", "x");
-        QCOMPARE(AgentJobs::arguments(settings, "c", "p").mid(16), (QStringList{"--max-budget-usd", "0.05"}));
+        QCOMPARE(AgentJobs::arguments(settings, "c", "p").mid(18), (QStringList{"--max-budget-usd", "0.05"}));
         qunsetenv("ANTHROPIC_API_KEY");
+        // own_settings gives the plain invocation, with the user's settings and hooks.
+        settings.ownSettings = true;
+        QCOMPARE(AgentJobs::arguments(settings, "/jobs/j-1.mcp.json", "PROMPT"), a.mid(0, 1) + a.mid(3));
     }
 
     void mcpConfigBothModes() {

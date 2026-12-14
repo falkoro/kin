@@ -15,6 +15,7 @@ struct ClientSettings {
     QString server, edit;                 // [server] url, edit
     QString agent = "claude", model = "haiku";   // [agent] command, model
     double maxBudgetUsd = 0.05;           // [agent] max_budget_usd
+    bool ownSettings = false;             // [agent] own_settings: load the user's Claude Code settings and hooks
     static QString defaultPath();         // $XDG_CONFIG_HOME/kin/kin.toml
     static ClientSettings read(const QString &path);   // KIN_SERVER overrides the url; a missing file gives the defaults
 };

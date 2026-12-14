@@ -190,6 +190,14 @@ void AgentJobs::run(Job &job, const QString &kin, const ClientSettings &settings
     QString reply;
     const QString outcome = AgentJobs::outcome(agent.readAllStandardOutput(), job.writes,
                                                agent.exitStatus() == QProcess::NormalExit ? agent.exitCode() : -1, &reply);
+    // A login can come from the settings Kin skips (an API key helper, say),
+    // so the reply names the way back to the plain invocation.
+    if (outcome == "not_logged_in")
+        reply = settings.ownSettings
+            ? "Claude Code isn't logged in. Run claude in a terminal and log in."
+            : "Claude Code isn't logged in for Kin. Run claude in a terminal and log in. Kin starts it without your "
+              "Claude Code settings and hooks; if claude -p works in a terminal but not here, your login comes from "
+              "those settings: set own_settings = true under [agent] in ~/.config/kin/kin.toml.";
     finish(outcome, reply);
 }
 
@@ -205,9 +213,14 @@ QJsonObject AgentJobs::mcpConfig(const Dispatch &dispatch, const QString &kin, c
 
 QStringList AgentJobs::arguments(const ClientSettings &settings, const QString &mcpConfigPath, const QString &systemPrompt) {
     // The sentence goes in on stdin, never here, where any process can read it.
-    QStringList a{"-p", "--strict-mcp-config", "--mcp-config", mcpConfigPath, "--tools", "", "--allowedTools", "mcp__kin__*",
-                  "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--model", settings.model,
-                  "--append-system-prompt", systemPrompt};
+    // The user's own settings are skipped: their hooks would add start-up time
+    // to every job and their own text to what the agent reads.
+    QStringList a{"-p"};
+    if (!settings.ownSettings)
+        a << "--setting-sources" << "";
+    a << QStringList{"--strict-mcp-config", "--mcp-config", mcpConfigPath, "--tools", "", "--allowedTools", "mcp__kin__*",
+                     "--no-session-persistence", "--output-format", "stream-json", "--verbose", "--model", settings.model,
+                     "--append-system-prompt", systemPrompt};
     // A budget only means something when the key pays per call.
     if (qEnvironmentVariableIsSet("ANTHROPIC_API_KEY"))
         a << "--max-budget-usd" << QString::number(settings.maxBudgetUsd);

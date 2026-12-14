@@ -85,6 +85,7 @@ ClientSettings ClientSettings::read(const QString &path) {
     s.agent = toml["agent"].value("command", s.agent).toString();
     s.model = toml["agent"].value("model", s.model).toString();
     s.maxBudgetUsd = toml["agent"].value("max_budget_usd", s.maxBudgetUsd).toDouble();
+    s.ownSettings = toml["agent"].value("own_settings", s.ownSettings).toBool();
     if (qEnvironmentVariableIsSet("KIN_SERVER"))
         s.server = qEnvironmentVariable("KIN_SERVER").trimmed();
     while (s.server.endsWith('/'))

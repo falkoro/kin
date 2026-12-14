@@ -215,7 +215,7 @@ empty volume it creates the folder and prints how to add the first token.
 On each computer:
 
 ```
-~/.config/kin/kin.toml     [server] url = "https://…" (and [agent] command, model)
+~/.config/kin/kin.toml     [server] url = "https://…" (and [agent] command, model, own_settings)
 ~/.config/kin/token        this computer's token, mode 600
 ```
 
@@ -277,7 +277,7 @@ Sanne: coffee; follow up fri "send quote"
 Anything else goes to an agent as a job:
 
 ```
-claude -p --strict-mcp-config --mcp-config <a 0600 file with Kin only>
+claude -p --setting-sources "" --strict-mcp-config --mcp-config <a 0600 file with Kin only>
   --tools "" --allowedTools "mcp__kin__*" --no-session-persistence
   --output-format stream-json --verbose --model haiku
   --append-system-prompt "<today's date, the timezone, Kin's rules>"
@@ -293,12 +293,19 @@ claude -p --strict-mcp-config --mcp-config <a 0600 file with Kin only>
   limited, partial (the part that was done is kept, with undo) and failed.
 - The agent command and model are set in `kin.toml`. `--max-budget-usd` is
   added only when `ANTHROPIC_API_KEY` is set.
+- `--setting-sources ""` leaves out your own Claude Code settings and hooks:
+  they would slow every job's start and add their own text to what the agent
+  reads. A login kept in those settings (an API key helper, say) is left out
+  too; Kin then answers "not logged in" and names `own_settings = true` under
+  `[agent]` in `kin.toml`, which gives the plain invocation.
 
 **Speed.** `record` takes a median of 1.4 ms over HTTP on loopback, and 17 ms
 as a `kin record` process. For the agent path, Claude Code's start-up up to a
-connected Kin server takes a median of 0.39 s with your own settings and hooks
-loaded, and 0.12 s with `--setting-sources ""`. A full run with a model has
-not been measured yet.
+connected Kin server takes a median of 0.12 s as Kin starts it, and 0.39 s
+with your own settings and hooks (`own_settings = true`). A full run with a
+model has not been measured yet. `tools/measure_agent.py` measures both ways
+on a computer where Claude Code is logged in, with the board fixture and a
+throwaway server, and writes the medians to `results.json`.
 
 ## Tests
 
@@ -308,8 +315,8 @@ not been measured yet.
   `record`, undo, merge, forget, lint, the private store, settings, the short
   form, agent jobs and backups.
 - `test_cli.py`: the binary as an agent drives it, including `kin tell` with a
-  fake agent (`tests/fake_agent.py`) and `kin skill install` in a temporary
-  home.
+  fake agent (`tests/fake_agent.py`), `kin skill install` in a temporary
+  home, and `tools/measure_agent.py` with the fake agent.
 - `test_mcp.py`: MCP over stdio.
 - `test_server.py`: `kin serve` over HTTP, tokens, MCP over HTTP, the HTTP
   parser's refusals, forget and backups.

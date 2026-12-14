@@ -327,6 +327,20 @@ class Tell(Base):
     def test_tell_not_logged_in(self):
         code, job = self.tell("not_logged_in")
         self.assertEqual((code, job["outcome"]), (1, "not_logged_in"))
+        # Kin skips the user's Claude Code settings, so a login that lives
+        # there fails here: the reply names the way back to the plain call.
+        argv = json.loads(next(self.fake.glob("argv-*.json")).read_text())
+        self.assertEqual(argv[:3], ["-p", "--setting-sources", ""])
+        self.assertIn("own_settings = true", job["reply"])
+
+    def test_tell_not_logged_in_with_own_settings(self):
+        (self.home / ".config/kin/kin.toml").write_text(f'[agent]\ncommand = "{FAKE_AGENT}"\nown_settings = true\n')
+        code, job = self.tell("not_logged_in")
+        self.assertEqual((code, job["outcome"]), (1, "not_logged_in"))
+        argv = json.loads(next(self.fake.glob("argv-*.json")).read_text())
+        self.assertNotIn("--setting-sources", argv)
+        self.assertNotIn("own_settings", job["reply"])
+        self.assertIn("claude", job["reply"])
 
     def test_tell_rate_limited(self):
         code, job = self.tell("rate_limited")
@@ -377,6 +391,29 @@ class Tell(Base):
         self.assertIn("--strict-mcp-config", argv[0])
         self.assertEqual(list(self.jobs_dir().glob("*.mcp.json")), [])
         self.assertEqual((self.fake / "config-mode").read_text(), "0o600")
+
+
+class MeasureScript(unittest.TestCase):
+    """tools/measure_agent.py, with the fake agent, so the real rerun is one command."""
+
+    def test_measure_with_fake_agent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            (tmp / "fake").mkdir()
+            env = {**os.environ, "HOME": str(tmp), "KIN_BIN": os.path.abspath(KIN), "KIN_MEASURE_AGENT": FAKE_AGENT,
+                   "KIN_MEASURE_RUNS": "1", "FAKE_DIR": str(tmp / "fake")}
+            script = pathlib.Path(__file__).resolve().parent.parent / "tools/measure_agent.py"
+            r = subprocess.run([sys.executable, str(script), str(tmp / "out")], env=env, capture_output=True, text=True,
+                               timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            results = json.loads((tmp / "out/results.json").read_text())
+            self.assertEqual(results["summary"]["kin"]["outcomes"], ["applied"])
+            self.assertEqual(results["summary"]["own"]["outcomes"], ["applied"])
+            self.assertTrue(all(run["sanne_has_quote"] for run in results["runs"]))
+            self.assertEqual(results["record_http_ms"]["n"], 20)
+            self.assertEqual(sorted(p.name for p in (tmp / "out").iterdir()), ["results.json", "run1.log", "run2.log"])
+            skipped = sorted("--setting-sources" in json.loads(p.read_text()) for p in (tmp / "fake").glob("argv-*.json"))
+            self.assertEqual(skipped, [False, True])
 
 
 FAKE_CLAUDE = """#!/usr/bin/env python3
