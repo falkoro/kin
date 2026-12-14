@@ -5,6 +5,7 @@ import concurrent.futures
 import json
 import os
 import pathlib
+import shutil
 import statistics
 import subprocess
 import sys
@@ -461,6 +462,29 @@ class Skill(Base):
         self.assertEqual((own / "SKILL.md").read_text(), "my own")
         self.assertFalse(own.is_symlink())
         self.assertEqual(result["link"], "")
+
+
+class Board(Base):
+    """tests/fixtures/board: the made-up people the window's looks and the
+    measured agent runs start from, as of Mon 14 Dec 2026 09:12."""
+
+    def test_board_fixture(self):
+        board = pathlib.Path(self.tmp.name) / "board"
+        shutil.copytree(pathlib.Path(__file__).parent / "fixtures/board", board)
+        self.env["KIN_DIR"] = str(board)
+        self.assertEqual(self.ok("lint")["problems"], [])
+        today = self.ok("today")
+        self.assertEqual(today["counts"], {"late": 5, "owed": 9, "quiet": 4, "review": 3, "waiting": 1})
+        self.assertEqual(today["seen_at"], "2026-12-13T21:40:03+01:00")
+        changes = self.ok("changes", "--since", "2026-12-14")["changes"]
+        self.assertEqual([c["status"] for c in changes], ["applied", "refused", "pending", "applied"])
+
+        # Undoing the 09:12 record puts Sanne back as she was before the coffee.
+        sanne = board / "people/sanne-bakker.md"
+        self.assertIn("quote for 40 seats", sanne.read_text())
+        self.ok("undo", changes[-1]["id"])
+        self.assertNotIn("40 seats", sanne.read_text())
+        self.assertIn("- Wants: about 25 seats [via:: email <CA+x12@acme.example>]", sanne.read_text())
 
 
 if __name__ == "__main__":

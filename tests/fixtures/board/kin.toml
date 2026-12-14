@@ -1,0 +1,14 @@
+# Kin's settings for this folder, shared by every computer that uses it.
+#
+# The kinds of people. Each window names them in its own language; give one
+# a label and plural to name it yourself, or add a kind of your own:
+#
+#   [kinds.client]
+#   label = "Client"
+#   plural = "Clients"
+
+[kinds.client]
+[kinds.lead]
+[kinds.collaborator]
+[kinds.maintainer]
+[kinds.friend]

@@ -100,6 +100,11 @@ def main():
         code = 1
     elif mode == "silent":
         code = 1
+    elif mode == "check":
+        # Read only: what a deployed server offers and what is due, for a smoke test.
+        tools = kin.rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
+        due = kin.rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_due", "arguments": {}}})
+        result(json.dumps({"tools": [t["name"] for t in tools], "list_due": due["result"]}))
     kin.close()
     if log:
         with open(os.path.join(log, "times.log"), "a") as f:
