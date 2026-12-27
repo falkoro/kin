@@ -127,6 +127,63 @@ class McpOverHttp(Served, test_mcp.McpCase):
     pass
 
 
+class OutboundServed(test_cli.OutboundCase, test_cli.Base):
+    """Every outreach, draft and sending case again, with the outbox on a
+    server and the mail program on the client."""
+    remote = True
+
+    def setUp(self):
+        super().setUp()
+        data = self.folder.parent
+        token = subprocess.run([KIN, "token", "add", "laptop", "--data", str(data)], env=self.env, capture_output=True, text=True, timeout=10)
+        # The server has no [mail] settings of its own, and needs none.
+        server_env = {**self.env, "XDG_CONFIG_HOME": str(self.home / "server-config")}
+        self.server, self.base = start_server(server_env, data)
+        self.token = token.stdout.strip()
+        self.env = {**self.env, "KIN_SERVER": self.base, "KIN_TOKEN": self.token, "KIN_DIR": "/nonexistent"}
+
+    def tearDown(self):
+        stop_server(self.server)
+        super().tearDown()
+
+    def test_http_never_sends(self):
+        draft = self.draft()
+        self.assertEqual(post(f"{self.base}/api/send", {"draft": draft}, self.token)[0], 404)
+        one = self.outbox()[0]
+        body = {"draft": draft, "version": one["version"], "message_id": "<kin.12345678@mail.example>", "outcome": "sent"}
+        for command in ("mail-started", "mail-ended"):
+            for headers in ({}, {"Kin-Client": "claude-code"}):
+                status, answer, _ = post(f"{self.base}/api/{command}", body, self.token, headers)
+                self.assertEqual(status, 422, answer)
+                self.assertIn("only you can", json.loads(answer)["reason"].lower())
+        self.assertEqual(self.outbox()[0]["state"], "draft")
+        self.assertEqual(self.sent(), [])
+        refused = [c for c in self.ok("changes")["changes"] if c["status"] == "refused"]
+        self.assertEqual(len(refused), 4)
+
+    def test_server_gone_while_sending(self):
+        draft = self.draft()
+        self.mode("wait")
+        t = test_cli.Terminal(["send", draft], self.env)
+        t.until(self.ASK)
+        t.type("send")
+        self.wait_for(lambda: self.sent())
+        self.server.kill()
+        (self.mail / "go").touch()
+        code, said = t.end()
+        self.assertEqual(code, 0)
+        self.assertIn("The mail was sent, but Kin couldn't record that", said)
+        self.server.wait(5)
+        self.server.stdout.close()
+        self.server.stderr.close()
+        self.server, self.base = start_server(self.env, self.folder.parent)
+        self.env["KIN_SERVER"] = self.base
+        self.age(draft)
+        self.assertEqual(self.send(draft, "sent")[0], 0)
+        self.assertEqual(self.sanne().count("mail out"), 1)
+        self.assertEqual(len(self.sent()), 1)
+
+
 def normal(value):
     """Ids and times made at the moment, replaced so two runs compare."""
     text = json.dumps(value, sort_keys=True)
@@ -410,6 +467,6 @@ class ServerTests(Served):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        KIN = test_mcp.KIN = os.path.abspath(sys.argv.pop(1))
+        KIN = test_cli.KIN = test_mcp.KIN = os.path.abspath(sys.argv.pop(1))
     import unittest
     unittest.main()

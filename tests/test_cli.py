@@ -2,9 +2,15 @@
 exit codes, stderr. Every person here is made up; addresses use .example."""
 
 import concurrent.futures
+import datetime
+import email
+import email.policy
 import json
 import os
 import pathlib
+import pty
+import re
+import select
 import shutil
 import statistics
 import subprocess
@@ -571,6 +577,487 @@ class Import(Base):
         self.assertIn("missing.vcf", r.stderr)
         r = self.kin("import", "csv", str(empty))
         self.assertEqual(r.returncode, 1)
+
+
+class Terminal:
+    """kin at a real (pseudo) terminal, the way its owner runs it."""
+
+    def __init__(self, args, env):
+        self.master, slave = pty.openpty()
+        self.proc = subprocess.Popen([KIN, *args], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
+        os.close(slave)
+        self.seen = ""
+
+    def until(self, text, timeout=20):
+        """Reads until `text` shows up after what was read before."""
+        start, deadline = len(self.seen), time.time() + timeout
+        while text not in self.seen[start:]:
+            ready, _, _ = select.select([self.master], [], [], max(0, deadline - time.time()))
+            if not ready:
+                raise AssertionError(f"never saw {text!r} in {self.seen[start:]!r}")
+            try:
+                data = os.read(self.master, 65536)
+            except OSError:   # the other side closed
+                data = b""
+            if not data:
+                raise AssertionError(f"ended without {text!r}: {self.seen[start:]!r}")
+            self.seen += data.decode("utf-8", "replace").replace("\r\n", "\n")
+        return self.seen[start:]
+
+    def type(self, text):
+        os.write(self.master, (text + "\n").encode())
+
+    def end(self):
+        """What it still says, and its exit code."""
+        start = len(self.seen)
+        while True:
+            try:
+                data = os.read(self.master, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            self.seen += data.decode("utf-8", "replace").replace("\r\n", "\n")
+        code = self.proc.wait(20)
+        os.close(self.master)
+        return code, self.seen[start:]
+
+
+class OutboundCase:
+    """Outreach, drafts and sending. Runs on a local folder here and through a
+    server in test_server.py. The mail program is tests/fake_sendmail.py, so
+    nothing is ever sent."""
+
+    ASK = "leave it: "
+
+    def setUp(self):
+        super().setUp()
+        self.mail = pathlib.Path(self.tmp.name) / "mail"
+        self.mail.mkdir()
+        self.fake = f"{sys.executable} {pathlib.Path(__file__).resolve().parent / 'fake_sendmail.py'} {self.mail}"
+        self.settings(f'[mail]\nfrom = "Noor Exämple <noor@mail.example>"\ncommand = "{self.fake}"\n')
+
+    def settings(self, text):
+        path = self.home / ".config/kin/kin.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def mode(self, mode):
+        (self.mail / "mode").write_text(mode)
+
+    def sent(self):
+        return [json.loads(p.read_text()) for p in sorted(self.mail.glob("*.json"))]
+
+    def refused(self, *args, stdin=None):
+        r = self.kin(*args, "--json", stdin=stdin)
+        self.assertEqual(r.returncode, 1, (args, r.stdout, r.stderr))
+        self.assertTrue(r.stdout, (args, r.stderr))
+        answer = json.loads(r.stdout)
+        self.assertEqual(answer["status"], "refused", answer)
+        return answer["reason"]
+
+    def sanne(self):
+        return (self.folder / "people/sanne-bakker.md").read_text()
+
+    def draft(self, subject="Your quote", text="Hi Sanne,\n\nHere it is.\n\nNoor", **env):
+        saved, self.env = self.env, {**self.env, **env}
+        try:
+            return self.ok("draft", "Sanne", "--subject", subject, "-", stdin=text)["draft"]
+        finally:
+            self.env = saved
+
+    def outbox(self):
+        return self.ok("outbox")["drafts"]
+
+    def send(self, draft, answer="send"):
+        t = Terminal(["send", draft], self.env)
+        t.until(self.ASK)
+        t.type(answer)
+        code, said = t.end()
+        return code, said
+
+    def age(self, draft):
+        """The send that started began six minutes ago."""
+        path = self.folder / f"drafts/{draft}.md"
+        then = (datetime.datetime.now().astimezone() - datetime.timedelta(minutes=6)).isoformat(timespec="seconds")
+        path.write_text(re.sub(r"(?m)^started: .*$", "started: " + then, path.read_text()))
+
+    # --- Outreach
+
+    def test_outreach_status_and_list(self):
+        self.assertEqual(self.ok("set-outreach", "Sanne", "to", "contact")["status"], "applied")
+        self.assertIn("\noutreach: to contact\n", self.sanne())
+        self.ok("set-outreach", "Jan Smit", "Not-Interested")
+        lists = {o["status"]: o["people"] for o in self.ok("outreach")["outreach"]}
+        self.assertEqual(list(lists), ["to contact", "contacted", "replied", "not interested"])
+        row = lists["to contact"][0]
+        self.assertEqual((row["name"], row["last_contact"]["type"], row["next"]["text"]), ("Sanne Bakker", "mail in", "Send the quote"))
+        self.assertEqual([p["name"] for p in lists["not interested"]], ["Jan Smit"])
+        self.assertEqual(len(self.ok("outreach", "--status", "contacted")["outreach"]), 1)
+        self.assertEqual(self.kin("outreach", "--status", "maybe").returncode, 1)
+        self.assertIn("isn't a status", self.refused("set-outreach", "Sanne", "perhaps"))
+        self.assertIn("is an org", self.refused("set-outreach", "Acme", "contacted"))
+        self.assertEqual(self.ok("show", "Sanne")["outreach"], "to contact")
+        self.ok("undo", [c for c in self.ok("changes")["changes"] if c["status"] == "applied"][0]["id"])
+        self.assertEqual(self.sanne(), SANNE)
+        self.ok("set-outreach", "Jan Smit", "none")
+        self.assertNotIn("outreach", (self.folder / "people/jan-smit.md").read_text())
+
+    def test_mail_in_moves_contacted_to_replied(self):
+        mail_in = {"who": "Sanne", "entry": {"type": "mail in", "text": "Sounds good."}, "source": {"kind": "email", "ref": "<a1@acme.example>"}}
+        self.ok("set-outreach", "Sanne", "to contact")
+        self.ok("record", json.dumps(mail_in))
+        self.assertIn("outreach: to contact", self.sanne())
+        self.ok("set-outreach", "Sanne", "contacted")
+        self.ok("log", "Sanne", "Sent the deck", "--type", "mail out")
+        # A mail from before the last one out isn't the answer to it.
+        self.ok("log", "Sanne", "An old one", "--type", "mail in", "--when", "2026-12-01")
+        self.assertIn("outreach: contacted", self.sanne())
+        mail_in["source"]["ref"] = "<a2@acme.example>"
+        answer = self.ok("record", json.dumps(mail_in))
+        self.assertIn("outreach: replied", answer["echo"])
+        self.assertIn("outreach: replied", self.sanne())
+        self.ok("undo")
+        self.assertIn("outreach: contacted", self.sanne())
+        self.assertNotIn("a2@acme.example", self.sanne())
+
+    # --- Drafts
+
+    def test_drafts_written_changed_dropped(self):
+        draft = self.draft("Façade – a quote", "Hi Sanne,\n\n---\n## Notes\n - \"quoted\": é 😀\n\nNoor\n\n\n", KIN_ACTOR="some-agent")
+        one = self.outbox()[0]
+        self.assertEqual((one["id"], one["to"], one["by"], one["state"], one["problem"]),
+                         (draft, "sanne@acme.example", "some-agent on laptop" if self.remote else "some-agent on test", "draft", ""))
+        self.assertEqual(one["quoted"], {"subject": "Façade – a quote", "text": "Hi Sanne,\n\n---\n## Notes\n - \"quoted\": é 😀\n\nNoor"})
+        self.assertIn("Façade", self.kin("outbox", draft).stdout)
+        before = (self.folder / f"drafts/{draft}.md").read_text()
+        self.ok("change-draft", draft, "--subject", "A quote")
+        after = (self.folder / f"drafts/{draft}.md").read_text()
+        self.assertEqual([x for x in after.splitlines() if x not in before.splitlines()],
+                         ["subject: A quote", "changed_by: cli on " + ("laptop" if self.remote else "test")])
+        self.ok("undo")
+        self.assertEqual((self.folder / f"drafts/{draft}.md").read_text(), before)
+        self.ok("change-draft", draft, "--text", "-", stdin="Shorter.")
+        self.assertEqual(self.outbox()[0]["quoted"]["text"], "Shorter.")
+        self.ok("drop-draft", draft)
+        self.assertEqual(self.outbox(), [])
+        self.ok("undo")
+        self.assertEqual(self.outbox()[0]["quoted"]["text"], "Shorter.")
+        self.assertEqual(self.kin("drop-draft", "d-none").returncode, 1)
+        self.assertEqual(self.ok("lint")["problems"], [])
+
+    def test_drafts_go_only_to_an_address_in_kin(self):
+        self.assertIn("no e-mail address", self.refused("draft", "Jan Smit", "--subject", "Hello", "Hi"))
+        self.assertIn("doesn't have the address", self.refused("draft", "Sanne", "--to", "else@mail.example", "--subject", "Hello", "Hi"))
+        for to in ("sanne@acme.example, else@mail.example", "sanne@acme.example\nBcc: else@mail.example", "-oQ/tmp@acme.example",
+                   "Sanne <sanne@acme.example>", "|cat@acme.example", "sänne@acme.example"):
+            self.assertIn("plain e-mail address", self.refused("draft", "Sanne", "--to", to, "--subject", "Hello", "Hi"))
+        self.assertEqual(self.kin("draft", "Jan", "--subject", "Hello", "Hi").returncode, 1)   # which Jan?
+        self.assertEqual(self.outbox(), [])
+
+    def test_no_header_injection(self):
+        for subject in ("Hi\nBcc: else@mail.example", "Hi\r\nBcc: else@mail.example", "Hi\rBcc: x", "Hi\u2028x", "Hi\x00", "Hi\x1b[2J", "Hi\u202etxet"):
+            r = self.api_draft(subject, "Hello")
+            self.assertEqual(r["status"], "refused", subject)
+            self.assertIn("hidden character", r["reason"])
+        self.assertIn("hidden character", self.api_draft("Hi", "Hello \x1b[2J")["reason"])
+        self.assertIn("no subject", self.api_draft(" ", "Hello")["reason"])
+        self.assertIn("no text", self.api_draft("Hi", " \n")["reason"])
+        self.assertEqual(self.outbox(), [])
+        # A file edited by hand is checked again when it is sent.
+        draft = self.draft()
+        path = self.folder / f"drafts/{draft}.md"
+        path.write_text(path.read_text().replace("subject: Your quote", 'subject: "Your\\nBcc: else@mail.example"'))
+        if "\n" in self.outbox()[0]["quoted"]["subject"]:
+            self.assertIn("hidden character", self.outbox()[0]["problem"])
+        path.write_text(path.read_text().replace("to: sanne@acme.example", "to: else@mail.example"))
+        t = Terminal(["send", draft], self.env)
+        code, said = t.end()
+        self.assertEqual(code, 1)
+        self.assertIn("can't be sent", said)
+        for sender in ("Noor\\nBcc: x <noor@mail.example>", "Noor <noor@mail.example, x@mail.example>", "noor", ""):
+            self.settings(f'[mail]\nfrom = "{sender}"\ncommand = "{self.fake}"\n')
+            code, said = Terminal(["send", self.draft()], self.env).end()
+            self.assertEqual(code, 1, sender)
+            self.assertIn("sending is off", said)
+        self.assertEqual(self.sent(), [])
+
+    def api_draft(self, subject, text):
+        r = self.kin_stdio("write_draft", {"who": "Sanne", "subject": subject, "text": text})
+        return json.loads(r["result"]["content"][0]["text"])
+
+    def kin_stdio(self, tool, arguments):
+        """One MCP call, which takes any string an argument list can't hold."""
+        env = {k: v for k, v in self.env.items() if k != "KIN_SERVER"}
+        lines = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "an-agent"}}},
+                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}]
+        r = subprocess.run([KIN, "mcp"], input="".join(json.dumps(x) + "\n" for x in lines), capture_output=True, text=True,
+                           env={**env, "KIN_DIR": str(self.folder)}, timeout=30)
+        return json.loads(r.stdout.splitlines()[1])
+
+    # --- Sending
+
+    def test_send_records_what_went(self):
+        self.ok("set-outreach", "Sanne", "to contact")
+        self.ok("done", "Sanne", "k-81")
+        self.assertEqual(len(self.ok("quiet")["quiet"]), 1)
+        text = "Hallo Sanne,\n\nCafé für 40 – 😀 a=b\n.\nFrom here on: " + "lang " * 60 + "\n-- \nNoor"
+        subject = "Een offerte voor 40 stoelen – met een heel lange onderwerpregel vol é en 😀 erin"
+        draft = self.draft(subject, text, KIN_ACTOR="some-agent")
+        t = Terminal(["send", draft], self.env)
+        shown = t.until(self.ASK)
+        for part in ("Noor Exämple <noor@mail.example>", "sanne@acme.example", subject, "Written by some-agent", "  | Café für 40 – 😀 a=b\n", "can't be unsent"):
+            self.assertIn(part, shown)
+        self.assertEqual(self.sent(), [])
+        t.type("send")
+        code, said = t.end()
+        self.assertEqual(code, 0, said)
+        self.assertIn("Sent to Sanne Bakker", said)
+
+        one, = self.sent()
+        self.assertEqual(one["args"], ["-i", "sanne@acme.example"])
+        raw = one["message"].encode("latin-1")
+        self.assertTrue(raw.isascii())
+        self.assertNotIn(b"\r", raw)
+        self.assertTrue(all(len(line) <= 78 for line in raw.splitlines()), raw)
+        self.assertNotIn(b"\n.\n", raw)
+        self.assertNotIn(b"\nFrom ", raw)
+        mail = email.message_from_bytes(raw, policy=email.policy.default)
+        self.assertEqual(mail.defects, [])
+        self.assertEqual(set(mail.keys()), {"From", "To", "Subject", "Date", "Message-ID", "MIME-Version", "Content-Type", "Content-Transfer-Encoding"})
+        self.assertEqual(len(mail.keys()), 8)
+        self.assertEqual(mail["To"], "sanne@acme.example")
+        self.assertEqual(mail["Subject"], subject)
+        self.assertEqual((mail["From"].addresses[0].display_name, mail["From"].addresses[0].addr_spec), ("Noor Exämple", "noor@mail.example"))
+        self.assertEqual(mail.get_content().rstrip("\n"), text)
+        self.assertEqual(mail.get_content_type(), "text/plain")
+        self.assertLess(abs(mail["Date"].datetime.timestamp() - time.time()), 60)
+        self.assertRegex(mail["Message-ID"], r"^<kin\.[a-z0-9.]+@mail\.example>$")
+
+        self.assertIn(f"- 2026-12-14 mail out: {subject} [via:: email {mail['Message-ID']}]", self.sanne())
+        self.assertIn("\noutreach: contacted\n", self.sanne())
+        self.assertEqual(self.outbox(), [])
+        self.assertEqual(self.ok("quiet")["quiet"], [])
+        self.assertEqual(self.ok("record", json.dumps({"who": "Sanne", "entry": {"type": "mail out", "text": "Offerte"},
+                                                       "source": {"kind": "email", "ref": str(mail["Message-ID"])}}))["status"], "already_recorded")
+
+        # It can't be unsent, by any undo, nor come back to the outbox.
+        before = self.sanne()
+        reason = self.refused("undo")
+        self.assertIn("can't be unsent", reason)
+        for change in self.ok("changes")["changes"]:
+            if change["op"].startswith(("mail_", "draft")):
+                r = self.kin("undo", change["id"], "--restore-anyway")
+                self.assertEqual(r.returncode, 1, change["op"])
+        self.assertEqual((self.sanne(), self.outbox(), len(self.sent())), (before, [], 1))
+        self.ok("undo", re.search(r"kin undo (c-[0-9a-z-]+)", reason).group(1))
+        self.assertIn("- [ ] 2026-12-10 Send the quote", self.sanne())
+
+    def test_only_a_person_at_a_terminal_sends(self):
+        draft = self.draft()
+        path = self.folder / f"drafts/{draft}.md"
+        before = path.read_text()
+        # Not from a pipe, not with a flag, not from an agent's own terminal.
+        for args, stdin in ((["send", draft], "send\n"), (["send", draft, "--yes"], "send\n"), (["send", "--yes", draft], None), (["send", draft, "--json"], None)):
+            r = self.kin(*args, stdin=stdin)
+            self.assertEqual((r.returncode, r.stdout), (1, ""), args)
+        for env in ({"CLAUDECODE": "1"}, {"KIN_ACTOR": "some-agent"}):
+            code, said = Terminal(["send", draft], {**self.env, **env}).end()
+            self.assertEqual(code, 1)
+            self.assertIn("only you can send", said)
+        # The bookkeeping isn't a command, and refuses an agent wherever it comes from.
+        self.assertIn("no command", self.kin("mail-started", draft).stderr)
+        self.assertIn("no tool", self.kin_stdio("send", {"draft": draft})["result"]["content"][0]["text"])
+        # Anything but the word, and it stays.
+        for answer in ("", "y", "yes", "send it"):
+            code, said = self.send(draft, answer)
+            self.assertEqual(code, 1)
+            self.assertIn("Nothing was sent", said)
+        # A window that a script opens to take a picture can't send either.
+        self.assertEqual((self.sent(), path.read_text()), ([], before))
+
+    def test_changed_draft_is_shown_again(self):
+        draft = self.draft()
+        t = Terminal(["send", draft], self.env)
+        t.until(self.ASK)
+        self.ok("change-draft", draft, "--text", "Something else.")
+        t.type("send")
+        again = t.until(self.ASK)
+        self.assertIn("changed since you looked", again)
+        self.assertIn("  | Something else.", again)
+        self.assertEqual(self.sent(), [])
+        t.type("send")
+        self.assertEqual(t.end()[0], 0)
+        one, = self.sent()
+        self.assertIn("Something else.", one["message"])
+
+    def test_double_confirm_sends_once(self):
+        draft = self.draft()
+        first, second = Terminal(["send", draft], self.env), Terminal(["send", draft], self.env)
+        first.until(self.ASK)
+        second.until(self.ASK)
+        self.mode("wait")
+        first.type("send")
+        self.wait_for(lambda: self.sent())
+        second.type("send")
+        code, said = second.end()
+        self.assertEqual(code, 1)
+        self.assertIn("being sent", said)
+        for args in (["change-draft", draft, "--subject", "x"], ["drop-draft", draft]):
+            self.assertIn("being sent", self.refused(*args).lower())
+        self.assertIn("being sent", self.refused("undo"))
+        (self.mail / "go").touch()
+        self.assertEqual(first.end()[0], 0)
+        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(self.sanne().count("mail out"), 1)
+
+    def wait_for(self, check, timeout=15):
+        deadline = time.time() + timeout
+        while not check():
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.02)
+
+    def test_crash_while_sending(self):
+        draft = self.draft()
+        self.mode("wait")
+        t = Terminal(["send", draft], self.env)
+        t.until(self.ASK)
+        t.type("send")
+        self.wait_for(lambda: self.sent())
+        t.proc.kill()
+        t.end()
+        (self.mail / "go").touch()
+        self.mode("ok")
+        self.assertEqual(self.outbox()[0]["state"], "sending")
+        code, said = Terminal(["send", draft], self.env).end()
+        self.assertEqual(code, 1)
+        self.assertIn("being sent", said)
+        self.age(draft)
+        one = self.outbox()[0]
+        self.assertEqual(one["state"], "unsure")
+        self.assertIn(one["message_id"], self.sent()[0]["message"])
+        self.assertIn("isn't sure", self.refused("drop-draft", draft))
+        code, said = self.send(draft, "send")   # that isn't an answer to this question
+        self.assertEqual(code, 1)
+        self.assertIn(one["message_id"], self.send(draft, "")[1] + Terminal(["send", draft], self.env).until(self.ASK))
+        self.assertEqual(self.outbox()[0]["state"], "unsure")
+        code, said = self.send(draft, "sent")
+        self.assertEqual(code, 0, said)
+        self.assertIn(f"mail out: Your quote [via:: email {one['message_id']}]", self.sanne())
+        self.assertEqual((self.outbox(), len(self.sent())), ([], 1))
+
+    def test_unsure_and_not_sent_after_all(self):
+        draft = self.draft()
+        for mode in ("killed", "74"):
+            self.mode(mode)
+            code, said = self.send(draft)
+            self.assertEqual(code, 1)
+            self.assertIn("isn't sure", said)
+            self.assertEqual(self.outbox()[0]["state"], "unsure")
+            code, said = self.send(draft, "not sent")
+            self.assertEqual(code, 0, said)
+            self.assertEqual(self.outbox()[0]["state"], "draft")
+        self.assertNotIn("mail out", self.sanne())
+        self.mode("ok")
+        self.assertEqual(self.send(draft)[0], 0)
+        ids = [re.search(r"Message-ID: (\S+)", m["message"]).group(1) for m in self.sent()]
+        self.assertEqual(len(set(ids)), 3)
+
+    def test_program_fails_or_is_missing(self):
+        draft = self.draft()
+        path = self.folder / f"drafts/{draft}.md"
+        before = path.read_text()
+        self.mode("69")
+        code, said = self.send(draft)
+        self.assertEqual(code, 1)
+        self.assertIn("the made-up server said no", said)
+        self.assertEqual(path.read_text(), before)
+        self.settings('[mail]\nfrom = "noor@mail.example"\ncommand = "/no/such/program"\n')
+        code, said = self.send(draft)
+        self.assertEqual(code, 1)
+        self.assertIn("couldn't be started", said)
+        self.assertEqual(path.read_text(), before)
+        self.assertEqual(self.ok("changes", "--limit", "1")["changes"][0]["op"], "mail_not_sent")
+        self.settings("")
+        code, said = Terminal(["send", draft], self.env).end()
+        self.assertEqual(code, 1)
+        self.assertIn("[mail]", said)
+        self.assertNotIn("mail out", self.sanne())
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_no_shell(self):
+        self.settings(f"[mail]\nfrom = \"noor@mail.example\"\ncommand = '{self.fake} \"a b\" $(touch {self.mail}/pwned) ; true'\n")
+        self.assertEqual(self.send(self.draft())[0], 0)
+        self.assertEqual(self.sent()[0]["args"], ["a b", "$(touch", f"{self.mail}/pwned)", ";", "true", "-i", "sanne@acme.example"])
+        self.assertFalse((self.mail / "pwned").exists())
+
+    def test_not_interested_is_not_mailed(self):
+        draft = self.draft()
+        t = Terminal(["send", draft], self.env)
+        t.until(self.ASK)
+        self.ok("set-outreach", "Sanne", "not interested")
+        t.type("send")
+        code, said = t.end()
+        self.assertEqual(code, 1)
+        self.assertIn("marked not interested", said)
+        self.assertIn("marked not interested", self.outbox()[0]["problem"])
+        self.assertIn("marked not interested", self.refused("draft", "Sanne", "--subject", "Again", "Hi"))
+        code, said = Terminal(["send", draft], self.env).end()
+        self.assertEqual(code, 1)
+        # The same address in another file changes nothing.
+        (self.folder / "people/s-bakker.md").write_text(person("id: p-sb22\nname: S. Bakker\nemails:\n  - Sanne@acme.example"))
+        self.assertIn("also Sanne Bakker's", self.refused("draft", "p-sb22", "--subject", "Again", "Hi"))
+        self.assertEqual(self.sent(), [])
+        self.ok("set-outreach", "Sanne", "contacted")
+        self.assertEqual(self.send(draft)[0], 0)
+        self.assertEqual(len(self.sent()), 1)
+
+    # --- Merge and forget
+
+    def test_merge_carries_drafts_and_status(self):
+        (self.folder / "people/s-bakker.md").write_text(person("id: p-sb22\nname: S. Bakker\noutreach: contacted"))
+        self.ok("set-outreach", "Sanne", "replied")
+        draft = self.draft()
+        self.ok("merge", "p-sb22", "p-7f3k")
+        merged = (self.folder / "people/s-bakker.md").read_text()
+        self.assertIn("\noutreach: replied\n", merged)
+        one = self.outbox()[0]
+        self.assertEqual((one["person"]["id"], one["problem"]), ("p-sb22", ""))
+        self.ok("undo")
+        self.assertEqual(self.outbox()[0]["person"]["id"], "p-7f3k")
+        self.ok("set-outreach", "Sanne", "not interested")
+        self.ok("merge", "p-sb22", "p-7f3k")
+        self.assertIn("\noutreach: not interested\n", (self.folder / "people/s-bakker.md").read_text())
+        self.assertIn("not interested", self.outbox()[0]["problem"])
+        self.assertEqual(self.kin("send", draft).returncode, 1)
+
+    def test_forget_takes_drafts_and_sent_text(self):
+        self.assertEqual(self.send(self.draft("Zebra one", "Ostrich one"))[0], 0)
+        self.draft("Zebra two", "Ostrich two")
+        dropped = self.draft("Zebra three", "Ostrich three")
+        self.ok("change-draft", dropped, "--text", "Ostrich four")
+        self.ok("drop-draft", dropped)
+        self.ok("set-outreach", "Sanne", "not interested")
+        self.refused("draft", "Sanne", "--subject", "Zebra five", "Ostrich five")
+        self.ok("forget", "p-7f3k", "--yes")
+        self.assertEqual(self.outbox(), [])
+        for path in self.folder.rglob("*"):
+            if path.is_file():
+                for word in ("Zebra", "Ostrich", "sanne@acme.example"):
+                    self.assertNotIn(word, path.read_text(), path)
+
+    def test_private_facts_stay_out(self):
+        private = self.home / ".local/share/kin/private"
+        private.mkdir(parents=True)
+        (private / "p-7f3k.md").write_text("- Street: Kromme Kade 7\n")
+        draft = self.draft()
+        said = "".join(self.kin(*args).stdout for args in (["outbox", "--json"], ["outbox", draft], ["outreach", "--json"], ["changes", "--json"]))
+        said += json.dumps(self.kin_stdio("list_drafts", {})) + self.send(draft)[1] + self.sent()[0]["message"]
+        self.assertNotIn("Kromme", said)
+
+
+class OutboundLocal(OutboundCase, Base):
+    remote = False
 
 
 class Board(Base):
