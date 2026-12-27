@@ -48,7 +48,7 @@ Rectangle {
                 visible: row.marker !== ""
             }
         }
-        Label {
+        PlainLabel {
             Layout.preferredWidth: row.whenWidth
             text: row.when
             horizontalAlignment: Text.AlignLeft
@@ -56,9 +56,8 @@ Rectangle {
             font.pixelSize: theme.textSize + 2
             elide: Text.ElideRight
         }
-        Label {
+        PlainLabel {
             Layout.preferredWidth: 176
-            textFormat: Text.PlainText
             text: row.name
             horizontalAlignment: Text.AlignLeft
             color: theme.bright
@@ -66,7 +65,7 @@ Rectangle {
             font.pixelSize: theme.textSize + 2
             elide: Text.ElideRight
         }
-        Label {
+        PlainLabel {
             Layout.fillWidth: true
             text: row.line
             horizontalAlignment: Text.AlignLeft
@@ -74,7 +73,7 @@ Rectangle {
             font.pixelSize: theme.textSize + 2
             elide: Text.ElideRight
         }
-        Label {
+        PlainLabel {
             Layout.maximumWidth: 240
             Layout.leftMargin: 16
             text: row.tag

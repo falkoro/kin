@@ -48,14 +48,14 @@ Popup {
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         spacing: 12
-        Label {
+        PlainLabel {
             Layout.preferredWidth: 104
             text: parent.pair[0]
             color: theme.accentText
             font.bold: true
             font.pixelSize: theme.textSize + 2
         }
-        Label {
+        PlainLabel {
             Layout.fillWidth: true
             text: parent.pair[1]
             color: theme.text
@@ -81,7 +81,7 @@ Popup {
                     Layout.preferredWidth: 1
                     Layout.alignment: Qt.AlignTop
                     spacing: 9
-                    Label {
+                    PlainLabel {
                         text: modelData.title
                         font.bold: true
                         font.pixelSize: theme.textSize + 2
@@ -98,7 +98,7 @@ Popup {
                 }
             }
         }
-        Label {
+        PlainLabel {
             text: qsTr("Outreach")
             font.bold: true
             font.pixelSize: theme.textSize + 2
@@ -118,7 +118,7 @@ Popup {
                 }
             }
         }
-        Label {
+        PlainLabel {
             Layout.fillWidth: true
             text: qsTr("Single keys rest while the line has the keyboard. Space gives it the keyboard, Esc takes it back.")
             color: theme.secondary

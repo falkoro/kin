@@ -18,6 +18,7 @@
 #include "agent.h"
 #include "backend.h"
 #include "dates.h"
+#include "nonetwork.h"
 #include "privatestore.h"
 #include "theme.h"
 #include "translator.h"
@@ -44,7 +45,9 @@ static int runWindow(int argc, char *argv[]) {
     Backend backend(Dispatch::fromEnvironment(), AgentJobs::defaultDirectory(), PrivateStore::defaultDirectory(), today(),
                     QCoreApplication::applicationFilePath());
 
+    NoNetwork network;
     QQmlApplicationEngine engine;
+    engine.setNetworkAccessManagerFactory(&network);
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);

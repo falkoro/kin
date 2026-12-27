@@ -302,6 +302,13 @@ version, and round corners, which the window cuts into the picture itself. It
 decodes each picture before it shows or sends it, and refuses one it can't read.
 `kin send` can't, and says so.
 
+**Everything else in the window is plain text.** Qt guesses the format of a label
+that doesn't say it, and a fact with an `<img>` in it would tell a stranger that
+the page was opened. So a label is a `PlainLabel`; the few that are drawn as HTML
+escape what they show. QML has no network either (`nonetwork.h`): only the
+pictures that are inside the program or the mail preview itself load. A test
+opens every page and dialog on a folder with a picture in each field.
+
 **What a receiver gets that the mail as drawn doesn't show.** You confirm what you
 see, so each of these is shown beside it, made harmless, or named here as a limit.
 

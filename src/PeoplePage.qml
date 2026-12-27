@@ -93,7 +93,7 @@ Item {
                 Keys.onTabPressed: page.nextKind()
                 Keys.onReturnPressed: page.enter()
                 Keys.onEnterPressed: page.enter()
-                Label {
+                PlainLabel {
                     visible: search.text === ""
                     text: qsTr("Find someone by name, org or something you talked about")
                     color: theme.secondary
@@ -128,13 +128,13 @@ Item {
                         id: kindRow
                         anchors.centerIn: parent
                         spacing: 8
-                        Label {
+                        PlainLabel {
                             text: modelData.label
                             color: tab.current ? theme.bright : theme.text
                             font.bold: tab.current
                             font.pixelSize: theme.textSize + 2
                         }
-                        Label {
+                        PlainLabel {
                             text: Number(modelData.count).toLocaleString(Qt.locale(), "f", 0)
                             color: theme.secondary
                             font.pixelSize: theme.textSize + 1
@@ -159,7 +159,7 @@ Item {
             spacing: 0
             Repeater {
                 model: [[qsTr("Name"), 210], [qsTr("Kind"), 150], [qsTr("Org"), 176], [qsTr("Last contact"), 154], [qsTr("Rhythm"), 166], [qsTr("Next follow-up"), -1]]
-                delegate: Label {
+                delegate: PlainLabel {
                     required property var modelData
                     Layout.preferredWidth: modelData[1]
                     Layout.fillWidth: modelData[1] < 0
@@ -172,7 +172,7 @@ Item {
         }
         Rectangle { Layout.fillWidth: true; Layout.topMargin: 10; implicitHeight: 1; color: theme.rule }
 
-        Label {
+        PlainLabel {
             objectName: "peopleEmpty"
             visible: page.count === 0
             Layout.topMargin: 18
@@ -212,7 +212,7 @@ Item {
                 }
 
                 // Add "<text>" as a new person.
-                Label {
+                PlainLabel {
                     visible: row.p === null
                     anchors.verticalCenter: parent.verticalCenter
                     x: 12
@@ -229,9 +229,8 @@ Item {
                     anchors.leftMargin: 12
                     anchors.rightMargin: 12
                     spacing: 0
-                    Label {
+                    PlainLabel {
                         Layout.preferredWidth: 210
-                        textFormat: Text.PlainText
                         text: row.p ? row.p.name : ""
                         font.bold: true
                         color: theme.bright
@@ -241,7 +240,7 @@ Item {
                         leftPadding: row.rtl ? 12 : 0
                         rightPadding: row.rtl ? 0 : 12
                     }
-                    Label {
+                    PlainLabel {
                         Layout.preferredWidth: 150
                         text: row.p ? Words.kind(row.p.kind, backend.kinds, translator.language) : ""
                         color: theme.text
@@ -251,9 +250,8 @@ Item {
                         leftPadding: row.rtl ? 12 : 0
                         rightPadding: row.rtl ? 0 : 12
                     }
-                    Label {
+                    PlainLabel {
                         Layout.preferredWidth: 176
-                        textFormat: Text.PlainText
                         text: row.p && row.p.org ? row.p.org.name : ""
                         color: theme.text
                         font.pixelSize: theme.textSize + 2
@@ -278,7 +276,7 @@ Item {
                             border.color: theme.marker
                             border.width: 1.5
                         }
-                        Label {
+                        PlainLabel {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
                             anchors.right: parent.right
@@ -290,7 +288,7 @@ Item {
                             elide: Text.ElideRight
                         }
                     }
-                    Label {
+                    PlainLabel {
                         Layout.preferredWidth: 166
                         text: row.p ? Words.rhythm(row.p.rhythm, translator.language) : ""
                         color: theme.text
@@ -317,7 +315,7 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             width: parent.width
                             spacing: 10
-                            Label {
+                            PlainLabel {
                                 id: dueWords
                                 visible: row.due !== null && !(row.entry && row.entry.line)
                                 text: !row.due ? "" : row.due.late
@@ -326,7 +324,7 @@ Item {
                                 color: theme.bright
                                 font.pixelSize: theme.textSize + 2
                             }
-                            Label {
+                            PlainLabel {
                                 width: parent.width - (dueWords.visible ? dueWords.width + 10 : 0)
                                 horizontalAlignment: Text.AlignLeft
                                 text: row.entry && row.entry.line ? row.entry.line : row.due ? row.due.text : ""

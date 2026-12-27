@@ -26,8 +26,7 @@ Popup {
         spacing: 14
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
-        Label {
-            textFormat: Text.PlainText
+        PlainLabel {
             text: qsTr("Where does %1 stand?").arg(dialog.person.name || "")
             font.bold: true
             font.pixelSize: theme.textSize + 4

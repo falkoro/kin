@@ -47,7 +47,7 @@ Rectangle {
                 Keys.onReturnPressed: line.submit()
                 Keys.onEnterPressed: line.submit()
             }
-            Label {
+            PlainLabel {
                 anchors.fill: parent
                 verticalAlignment: Text.AlignVCenter
                 visible: input.text === ""
@@ -58,7 +58,7 @@ Rectangle {
             }
         }
 
-        Label {
+        PlainLabel {
             objectName: "preview"
             text: line.preview.shortForm ? qsTr("Recorded at once")
                   : backend.agentReady ? qsTr("Goes to %1").arg(backend.agentName)
@@ -73,7 +73,7 @@ Rectangle {
             color: "transparent"
             border.color: theme.secondary
             radius: Math.min(4, theme.radius)
-            Label {
+            PlainLabel {
                 id: cap
                 anchors.centerIn: parent
                 text: input.activeFocus ? "↵" : "Space"

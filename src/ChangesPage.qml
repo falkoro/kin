@@ -117,7 +117,7 @@ Item {
                     width: parent.width
                     spacing: 0
 
-                    Label {
+                    PlainLabel {
                         objectName: "changesEmpty"
                         visible: backend.changes.length === 0
                         Layout.leftMargin: 12
@@ -144,7 +144,7 @@ Item {
                                 Layout.leftMargin: 12
                                 Layout.rightMargin: 12
                                 spacing: 14
-                                Label {
+                                PlainLabel {
                                     text: qsTr("You looked up to here, %1").arg(Words.when(backend.seenAt, backend.today, translator.language))
                                     color: theme.secondary
                                     font.pixelSize: theme.textSize + 1
@@ -189,13 +189,13 @@ Item {
                         const by = qsTr("by %1, %2").arg(Words.agent(page.group.actor, translator.language)).arg(Words.when(page.group.at, backend.today, translator.language));
                         const what = page.item ? [Words.label(page.item), page.item.name].filter(Boolean).join(" · ")
                                                : qsTr("Waiting: which %1?").arg(page.group.who || "");
-                        return "<b>" + what.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b>&nbsp;&nbsp;<font color=\"" + theme.secondary + "\">" + by + "</font>";
+                        return "<b>" + Words.escaped(what) + "</b>&nbsp;&nbsp;<font color=\"" + theme.secondary + "\">" + Words.escaped(by) + "</font>";
                     }
                     color: theme.bright
                     font.pixelSize: theme.textSize + 3
                     wrapMode: Text.Wrap
                 }
-                Label {
+                PlainLabel {
                     horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
                     Layout.topMargin: 12
@@ -219,11 +219,10 @@ Item {
                         Layout.fillWidth: true
                         Layout.topMargin: 22
                         spacing: 8
-                        Label { text: modelData[0]; color: theme.secondary; font.pixelSize: theme.textSize + 1 }
+                        PlainLabel { text: modelData[0]; color: theme.secondary; font.pixelSize: theme.textSize + 1 }
                         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: theme.rule }
-                        Label {
+                        PlainLabel {
                             Layout.fillWidth: true
-                            textFormat: Text.PlainText
                             text: modelData[1] !== "" ? modelData[1] : qsTr("(nothing: the line is new)")
                             color: modelData[1] !== "" ? theme.text : theme.secondary
                             font.family: "monospace"
@@ -235,7 +234,7 @@ Item {
                     }
                 }
 
-                Label {
+                PlainLabel {
                     horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
                     Layout.topMargin: 26
@@ -245,13 +244,12 @@ Item {
                     font.pixelSize: theme.textSize + 1
                     wrapMode: Text.Wrap
                 }
-                Label {
+                PlainLabel {
                     id: call
                     objectName: "call"
                     Layout.fillWidth: true
                     Layout.topMargin: 8
                     visible: text !== ""
-                    textFormat: Text.PlainText
                     text: page.item ? page.callPart(page.item) : ""
                     color: theme.text
                     font.family: "monospace"
@@ -260,7 +258,7 @@ Item {
                     maximumLineCount: 8
                     elide: Text.ElideRight
                 }
-                Label {
+                PlainLabel {
                     horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
                     Layout.topMargin: 26
