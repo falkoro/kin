@@ -2213,6 +2213,41 @@ private slots:
         QCOMPARE(b.w().startMail(id, version, seen, mid, you).status, QString("applied"));
     }
 
+    // Graph takes 4 MB a request, so kin-graph takes no message over 3,000,000 bytes.
+    void theLargestMailStillFits() {
+        const auto made = [](int blocks, int each) {
+            QJsonArray rows;
+            for (int left = blocks; left > 0; left -= 12) {
+                QJsonArray column;
+                for (int i = 0; i < std::min(left, 12); ++i)
+                    column << QJsonObject{{"type", "link"}, {"text", QString(each, QChar(0x4E00))}, {"href", "https://a.example/" + QString(each, QChar(0x4E00))}, {"size", 24}, {"weight", "semibold"}, {"color", "#1f6f5c"}};
+                rows << QJsonObject{{"columns", QJsonArray{QJsonObject{{"blocks", column}}}}};
+            }
+            return rows;
+        };
+        QCOMPARE(fields({{"rows", made(100, 20)}}), QStringList("rows"));   // 100 times 20 and 38 characters
+        // Four pictures of as many bytes as they may have together; a mail carries them as they are.
+        Signature s{{{"rows", made(80, 22)}}, {}};
+        QJsonArray rows = s.layout["rows"].toArray(), shown;
+        for (const char *id : {"a", "b", "c", "d"}) {
+            s.images << SignatureImage{id, Picture{QByteArray(maxSignatureBytes / 4 - 1, '\0') + id, "image/png", {64, 64}, false}};
+            shown << QJsonObject{{"type", "image"}, {"image", id}, {"alt", "x"}};
+        }
+        rows << QJsonObject{{"columns", QJsonArray{QJsonObject{{"blocks", shown}}}}};
+        s.layout["rows"] = rows;
+        QCOMPARE(signatureProblem(Signature::check(s.layout, s.images)), QString());
+        // Texts that grow most on their way: letters of three bytes, a link, which is there twice, and paragraphs.
+        const QString wide = QChar(0x4E00);
+        for (const QString &text : {QString(50000, wide[0]), "https://" + QString(49992, wide[0]), QString(wide + "\n\n").repeated(16666), QString("\"\n\n").repeated(16666), QString("&").repeated(50000),
+                                    QString("x\n").repeated(25000), QString("http://a ").repeated(5555)}) {
+            QCOMPARE(contentProblem("sanne@acme.example", "Hi", text), QString());
+            const qsizetype size = message({"Zoe", "zoe@me.example", "sanne@acme.example", QString(200, wide[0]), text, "<kin.20261214091203.abcdefgh@example.com>",
+                                            QDateTime::currentDateTime(), s}).size();
+            QVERIFY2(size < 3000000, qPrintable(QString("%1 bytes for %2").arg(size).arg(text.left(12))));
+            qInfo("%lld bytes", (long long)size);
+        }
+    }
+
     // The dialog's version and the message's are worked out from the command's answer.
     void theAnswerReadsBackTheSame() {
         const QJsonObject layout = json("{'details':{'name':'Zoe','image':'logo'}}");

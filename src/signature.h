@@ -57,8 +57,11 @@ public:
     QString fileText() const;                 // what signature.json holds
 };
 
+// Every mail carries it, and with the longest text it must stay under the
+// 3,000,000 bytes kin-graph can hand over.
 const int maxSignatureImages = 4;
 const int maxSignatureBytes = 400 * 1024;   // all its pictures together
+const int maxSignatureText = 5000;          // characters in its texts, alts and links together
 const int maxSignatureWidth = 320;          // a phone, less its margins
 
 QString signaturePath();                                       // "signature.json"

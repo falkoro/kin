@@ -202,9 +202,13 @@ A signature for text that reads from right to left needs nothing special:
 
 - 1 to 12 rows, 1 to 3 columns in a row, 1 to 12 blocks in a column.
 - A row is 320 pixels wide at most, so it fits a phone.
+- 5,000 characters in all its texts, alt texts and links together.
 - At least one text or link: many mail programs hide pictures at first.
 - 4 pictures, 200 KB each, 400 KB together, 2000 pixels a side. Twice the width
   they show at is sharp on every screen.
+
+With all of these at their most, under the longest mail Kin takes, a message stays
+below the 3,000,000 bytes that `kin-graph` can hand to Microsoft 365.
 
 ## Pictures
 

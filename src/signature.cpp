@@ -274,6 +274,7 @@ struct Checker {
         if (!value.isArray() || rows.isEmpty() || rows.size() > 12)
             return wrong("rows", "it is a list of 1 to 12 rows");
         bool said = false;
+        qsizetype characters = 0;
         for (int r = 0; r < rows.size(); ++r) {
             const QString row = QString("rows[%1]").arg(r);
             if (!rows[r].isObject()) {
@@ -306,6 +307,8 @@ struct Checker {
                     needs = std::max(needs, block(blocks[b].toObject(), at, b == 0, before == "text" || before == "link"));
                     const QString type = blocks[b]["type"].toString();
                     said |= type == "text" || type == "link";
+                    for (const char *key : {"text", "alt", "href"})
+                        characters += blocks[b][QLatin1String(key)].toString().size();
                 }
                 if (const int width = k["width"].toInt(); width && needs > width)
                     wrong(column + ".width", QString("something in it is %1 pixels wide").arg(needs));
@@ -314,6 +317,8 @@ struct Checker {
             if (across > maxSignatureWidth)
                 wrong(row, QString("its columns take %1 pixels; %2 is the most that fits a phone").arg(across).arg(maxSignatureWidth));
         }
+        if (characters > maxSignatureText)
+            wrong("rows", QString("its texts and links are %1 characters together; %2 is the most, since every mail carries them").arg(characters).arg(maxSignatureText));
         if (!said && errors.isEmpty())
             wrong("rows", "it needs at least one text or link; many mail programs don't show pictures");
     }
