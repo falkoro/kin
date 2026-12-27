@@ -348,8 +348,16 @@ void Backend::apply(const Snapshot &s) {
     m_drafts = s.outbox.json["drafts"].toArray().toVariantList();
     // The same version comes without its pictures, which are here already.
     QJsonObject signature = s.signature.error.isEmpty() ? s.signature.json : QJsonObject{{"problem", s.signature.error}};
-    if (const QString version = signature["version"].toString(); !version.isEmpty() && version == m_signature["version"].toString())
-        signature["images"] = m_signature["images"];
+    const QJsonArray pictures = signature["images"].toArray();
+    if (!pictures.isEmpty() && !pictures[0].toObject().contains("data")) {
+        if (signature["version"] == m_signature["version"]) {
+            signature["images"] = m_signature["images"];
+        } else {
+            // They aren't here after all: an answer in between failed. Ask for all of it.
+            signature["version"] = "";
+            QMetaObject::invokeMethod(this, &Backend::refresh, Qt::QueuedConnection);
+        }
+    }
     m_signature = signature;
 
     const QJsonObject t = s.today.json;

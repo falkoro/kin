@@ -2028,13 +2028,43 @@ private slots:
         readPicture(turned, &problem);
         QVERIFY2(problem.contains("on its side"), qPrintable(problem));
         // Too big in bytes: more picture than a mail should carry.
-        QByteArray big = fixture("dot.gif");
-        const qsizetype frame = big.indexOf(',');
-        const QByteArray one = big.mid(frame, big.size() - 1 - frame);
-        while (big.size() < maxPictureBytes + 1000)
-            big.insert(big.size() - 1, one);
+        QByteArray big = fixture("portrait.jpg");
+        big.insert(big.size() - 2, QByteArray(maxPictureBytes, 'x'));
         readPicture(big, &problem);
         QVERIFY2(problem.contains("200 KB is the most"), qPrintable(problem));
+    }
+
+    void whatElseAPictureCarries() {
+        const auto segment = [](char marker, const QByteArray &body) { return QByteArray("\xff") + marker + char((body.size() + 2) >> 8) + char(body.size() + 2) + body; };
+        const QByteArray photo = fixture("portrait.jpg");
+        QString problem;
+        const QByteArray clean = readPicture(photo, &problem).data;
+        // Another program's thumbnail may show what was cropped away.
+        QByteArray more = photo;
+        more.insert(2, segment('\xe0', QByteArray("JFXX\0\x10thumbnail", 15)) + segment('\xe0', QByteArray("JFIF\0\1\1\0\0\1\0\1\2\1thumbnail", 23)) + segment('\xee', "Other thumbnail") + segment('\xee', "Adobe1234567 thumbnail"));
+        Picture p = readPicture(more, &problem);
+        QCOMPARE(problem, QString());
+        QVERIFY(!p.data.contains("thumbnail") && p.data.contains("Adobe1234567"));
+        QCOMPARE(readPicture(p.data, &problem).data, p.data);
+        more = photo;
+        more.insert(more.size() - 2, "\xff\xff");   // padding before the end
+        QCOMPARE(readPicture(more, &problem).data, clean);
+        // Notes that claim to be endless take no longer to read.
+        QByteArray notes;
+        while (notes.size() < 6000000)
+            notes += segment('\xe1', QByteArray("Exif\0\0II*\0\x08\0\0\0\xff\xff", 16));
+        more = photo;
+        more.insert(2, notes);
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(readPicture(more, &problem).data, clean);
+        QVERIFY2(timer.elapsed() < 2000, qPrintable(QString("%1 ms").arg(timer.elapsed())));
+        // Of an animation the first picture stays, which is the one the owner sees.
+        QByteArray gif = fixture("dot.gif");
+        const QByteArray one = readPicture(gif, &problem).data;
+        const qsizetype frame = one.lastIndexOf(',');
+        gif.insert(gif.size() - 1, one.mid(frame, one.size() - 1 - frame));
+        QCOMPARE(readPicture(gif, &problem).data, one);
     }
 
     void linksSayWhereTheyGo() {
@@ -2052,8 +2082,22 @@ private slots:
                  {bank, "bank.example/other"}, {bank, "bank.example:8443/pay"}, {"https://evil.example", QString::fromUtf8("bank。example")}, {"https://evil.example", QString::fromUtf8("bank．example")},
                  {"https://evil.example", QString("bank") + QChar(0x200D) + ".example"}, {"https://bank.example", QString::fromUtf8("bаnk.example")},   // that а is Cyrillic
                  {"https://evil.example", "zoe@me.example"}, {"mailto:evil@x.example", "zoe@me.example"}, {"mailto:zoe@me.example", "bank.example"},
-                 {"tel:+31900000000", "+31 20 555 01 23"}, {"tel:+31205550123", "bank.example"}})
+                 {"tel:+31900000000", "+31 20 555 01 23"}, {"tel:+31205550123", "bank.example"},
+                 {"tel:+88231205550123", "+31 20 555 01 23"}, {"tel:+1900205550123", "020 555 01 23"}, {"tel:+88231205550123", "Call +31 20 555 01 23"}, {"tel:31205550123", "+31 20 555 01 23"}})
             QVERIFY2(!linkProblem(target, text).isEmpty(), qPrintable(target + " " + text));
+    }
+
+    // An address the text only seems to be is spelled out, also in the plain version.
+    void whatOnlyLooksLikeTheAddress() {
+        const QString cyrillic = QString::fromUtf8("аbnamro.example");   // its first letter
+        const Signature bank{{{"details", QJsonObject{{"name", "Robin"}, {"website", cyrillic}, {"phone", "020 555 01 23"}}}}, {}};
+        QCOMPARE(signatureProblem(Signature::check(bank.layout, {})), QString());
+        QCOMPARE(bank.links().size(), 2);
+        QVERIFY(bank.links()[0].named && !bank.links()[1].named);
+        QVERIFY(bank.links()[1].target.startsWith("https://xn--"));
+        QVERIFY(bank.plain().contains(cyrillic + ": https://xn--"));
+        const Signature abroad{blocks("{'type':'link','text':'020 555 01 23','href':'tel:+44205550123'}"), {}};
+        QVERIFY(!abroad.links()[0].named && abroad.plain().endsWith("020 555 01 23: +44205550123"));
     }
 
     void eachFieldIsNamed() {
@@ -2069,6 +2113,7 @@ private slots:
             {"{'type':'html','html':'<b>'}", "type"}, {"{'type':'text','text':'a\\nb'}", "text"}, {"{'type':'text','text':'a\\u202eb'}", "text"}, {"{'type':'text','text':' '}", "text"},
             {"{'type':'text','text':'a','size':9}", "size"}, {"{'type':'text','text':'a','size':12.5}", "size"}, {"{'type':'text','text':'a','size':'14'}", "size"},
             {"{'type':'text','text':'a','weight':'900'}", "weight"}, {"{'type':'text','text':'a','color':'#fff;x:y'}", "color"}, {"{'type':'text','text':'a','style':'x'}", "style"},
+            {"{'type':'text','text':'I resign','color':'#ffffff'}", "color"}, {"{'type':'link','text':'a','href':'https://a.example','color':'#FFFF00'}", "color"},
             {"{'type':'text','text':'a','space':41}", "space"}, {"{'type':'text','text':'a','inline':true,'space':2}", "space"},
             {"{'type':'link','text':'bank.example','href':'https://evil.example'}", "href"}, {"{'type':'link','text':'a','href':'javascript:x'}", "href"}, {"{'type':'link','text':'a'}", "href"},
             {"{'type':'image','image':'other','alt':''}", "image"}, {"{'type':'image','image':'https://x.example/a.png','alt':''}", "image"}, {"{'type':'image','image':'logo'}", "alt"},
@@ -2192,6 +2237,55 @@ private slots:
         QVERIFY2(problem.contains("changed outside Kin"), qPrintable(problem));
         put(folder, "signature.json", QByteArray("{\"details\":{\"name\":\"a\",\"image\":\"x\"},\"images\":[{\"id\":\"x\",\"file\":\"../people/sanne-bakker.md\"}]}"));
         QVERIFY(Signature::read(folder, &problem).isEmpty() && problem.contains("\"x\" is gone"));
+    }
+
+    // What is broken can be mended, and nothing else gets lost on the way.
+    void mendingIt() {
+        Board b;
+        const QString folder = b.dir.path();
+        QJsonObject layout = zoe, details = zoe["details"].toObject();
+        details["image"] = "logo";
+        layout["details"] = details;
+        b.w().addSignatureImage("logo", fixture("logo.png"), typed, you);
+        QCOMPARE(b.w().setSignature(layout, typed, you).status, QString("applied"));
+        QString problem;
+        const QString whole = Signature::read(folder, &problem).version(), picture = folder + "/signature/" + QDir(folder + "/signature").entryList(QDir::Files).value(0);
+        for (const bool gone : {true, false}) {
+            if (gone)
+                QVERIFY(QFile::remove(picture));
+            else
+                QVERIFY(QFile::resize(picture, 0));
+            QVERIFY(Signature::read(folder, &problem).isEmpty() && !problem.isEmpty());
+            QCOMPARE(b.w().removeSignatureImage("logo", typed, you).status, QString("refused"));   // it shows
+            QCOMPARE(b.w().addSignatureImage("me", fixture("portrait.jpg"), typed, you).status, QString("refused"));   // the logo still isn't there
+            b.w().addSignatureImage("logo", fixture("logo.png"), typed, you);
+            QCOMPARE(Signature::read(folder, &problem).version(), whole);
+            QCOMPARE(problem, QString());
+        }
+        for (const QByteArray &junk : {QByteArray(), QByteArray("[1]"), QByteArray("{\"details\":\xff\xfe")}) {
+            put(folder, "signature.json", junk);
+            QCOMPARE(b.w().addSignatureImage("logo", fixture("logo.png"), typed, you).status, QString("refused"));
+            QCOMPARE(b.w().setSignature(zoe, typed, you).status, QString("applied"));
+            put(folder, "signature.json", junk);
+            QCOMPARE(b.w().resetSignature(typed, you).status, QString("applied"));
+            QVERIFY(!QFile::exists(folder + "/signature.json"));
+        }
+    }
+
+    void pruningTakesOnlyItsOwn() {
+        Board b;
+        const QString folder = b.dir.path();
+        QDir(folder).mkpath("signature");
+        for (int i = 0; i < 25; ++i)
+            put(folder, QString("signature/holiday %1.jpg").arg(i), "yours");
+        QByteArray png = fixture("dot.gif");
+        for (int i = 0; i < 25; ++i) {
+            png[13] = char(i * 9);   // a colour, so each is another picture
+            QCOMPARE(b.w().addSignatureImage("dot", png, typed, you).status, QString("applied"));
+        }
+        const QStringList left = QDir(folder + "/signature").entryList(QDir::Files);
+        QCOMPARE(left.filter("holiday").size(), 25);
+        QCOMPARE(left.size(), 45);
     }
 
     void nothingGoesWhenItChanged() {

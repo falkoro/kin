@@ -7,8 +7,8 @@
 #include "vault.h"
 #include "vcard.h"
 
-class Signature;
 struct SignatureError;
+struct StoredSignature;
 
 struct Actor {
     QString client = "cli", device;   // "claude-code", "laptop"; device "" in local mode
@@ -105,7 +105,7 @@ public:
 
 private:
     Result changeSignature(const QString &op, const QJsonObject &call, const Source &, const Actor &,
-                           const std::function<QString(Signature &, QVector<SignatureError> &)> &change);   // answers the echo
+                           const std::function<QString(StoredSignature &, QVector<SignatureError> &)> &change);   // answers the echo
     Result recordImpl(QJsonObject payload, Actor actor, QDate today, const QString &resolves);
     bool mailSent(const QString &draft) const;   // the journal says this draft went out
     Result found(const QString &who, const Record **record);   // a plain error unless `who` is one record

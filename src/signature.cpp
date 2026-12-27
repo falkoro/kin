@@ -15,9 +15,20 @@
 #include "outbound.h"
 #include "writer.h"
 
+// What the folder holds, also when it can't be used as it is.
+struct StoredSignature {
+    Signature signature;
+    QStringList lost;        // the ids of pictures that are gone or damaged
+    QString problem;         // why it can't be used
+    bool readable = true;    // false: the file itself is no use
+};
+using Stored = StoredSignature;
+
 namespace {
 
 const QString muted = "#767676";   // grey that reads on white and on black
+
+const char *keptName = "[0-9a-f]{32}\\.(png|jpg|gif)";   // a picture's file in signature/
 
 const QRegularExpression &idShape() {
     static const QRegularExpression shape(QRegularExpression::anchoredPattern("[a-z0-9][a-z0-9-]{0,31}"));
@@ -27,6 +38,25 @@ const QRegularExpression &idShape() {
 bool isColour(const QString &s) {
     static const QRegularExpression shape(QRegularExpression::anchoredPattern("#[0-9A-Fa-f]{6}"));
     return shape.match(s).hasMatch();
+}
+
+// --- Contrast -----------------------------------------------------------------
+
+using Rgb = std::array<int, 3>;
+
+Rgb rgb(const QString &colour) { return {colour.mid(1, 2).toInt(nullptr, 16), colour.mid(3, 2).toInt(nullptr, 16), colour.mid(5, 2).toInt(nullptr, 16)}; }
+
+double luminance(const Rgb &c) {
+    const auto part = [](int v) {
+        const double s = v / 255.0;
+        return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * part(c[0]) + 0.7152 * part(c[1]) + 0.0722 * part(c[2]);
+}
+
+double contrast(const Rgb &a, const Rgb &b) {
+    const double x = luminance(a), y = luminance(b);
+    return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
 }
 
 // --- Links --------------------------------------------------------------------
@@ -44,9 +74,15 @@ QString trimmedPath(QString path) {
 
 QString digitsOf(QString phone) {
     static const QRegularExpression other("[^0-9]");
-    if (phone.trimmed().startsWith('+'))
+    if (phone.contains('+'))
         phone.remove("(0)");   // +31 (0)20 …: the 0 is only for a call from inside the country
     return phone.remove(other);
+}
+
+// What a number dials: +31205550123 from abroad, or 0205550123 from inside the country.
+QString dials(const QString &phone) {
+    const QString digits = digitsOf(phone);
+    return phone.contains('+') ? '+' + digits : digits.startsWith("00") ? '+' + digits.mid(2) : digits;
 }
 
 QUrl webAddress(const QString &target) { return QUrl(target, QUrl::StrictMode); }
@@ -121,9 +157,10 @@ QString linkProblem(const QString &target, const QString &text) {
             return other(m.captured().trimmed());
     }
     if (toPhone) {
-        const QString named = digitsOf(seen), dialled = digitsOf(target.mid(4));
-        const QString local = named.startsWith('0') ? named.mid(named.startsWith("00") ? 2 : 1) : named;
-        if (named.size() >= 5 && !dialled.endsWith(local))
+        // A text without the country may leave it out, and nothing more: it has 3 digits at most.
+        const QString named = dials(seen), dialled = dials(target), local = named.startsWith('0') ? named.mid(1) : named;
+        const bool same = named.startsWith('+') ? named == dialled : dialled.endsWith(local) && digitsOf(dialled).size() - local.size() <= 3;
+        if (digitsOf(named).size() >= 5 && !same)
             return other(text.trimmed());
     }
     return {};
@@ -226,6 +263,8 @@ struct Checker {
             whole(b, at, "size", 10, 24);
             choice(b, at, "weight", {"normal", "semibold", "bold"});
             colour(b, at, "color", true);
+            if (isColour(b["color"].toString()) && contrast(rgb(b["color"].toString()), {255, 255, 255}) < 2)
+                wrong(at + "color", b["color"].toString() + " can't be read on white, and a dark mail program would still show it");
             yesNo(b, at, "inline");
             yesNo(b, at, "underline");
             if (b["inline"].toBool() && (first || !afterText))
@@ -403,23 +442,6 @@ template <typename Do> void eachBlock(const QJsonArray &rows, Do &&act) {
 
 // --- Colours ------------------------------------------------------------------
 
-using Rgb = std::array<int, 3>;
-
-Rgb rgb(const QString &colour) { return {colour.mid(1, 2).toInt(nullptr, 16), colour.mid(3, 2).toInt(nullptr, 16), colour.mid(5, 2).toInt(nullptr, 16)}; }
-
-double luminance(const Rgb &c) {
-    const auto part = [](int v) {
-        const double s = v / 255.0;
-        return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
-    };
-    return 0.2126 * part(c[0]) + 0.7152 * part(c[1]) + 0.0722 * part(c[2]);
-}
-
-double contrast(const Rgb &a, const Rgb &b) {
-    const double x = luminance(a), y = luminance(b);
-    return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
-}
-
 // The colour for a dark mail program: lighter until it reads on one.
 QString inTheDark(const QString &colour) {
     const Rgb from = rgb(colour), dark{0x1e, 0x1e, 0x1e};
@@ -438,9 +460,15 @@ QString realColour(const QJsonObject &b) {
 
 QString colourClass(const QString &colour, bool line = false) { return (line ? "kin-line-" : "kin-") + colour.mid(1); }
 
+// Whether the text is the address itself, so there is nothing more to say. Not
+// when that has letters that may only look like others: then the ASCII form says more.
 bool showsItsAddress(const QJsonObject &b) {
     const QString target = b["href"].toString(), text = b["text"].toString().trimmed();
-    return target.startsWith("tel:") ? digitsOf(text).size() >= 5 : text.compare(target.startsWith("mailto:") ? target.mid(7) : shownAddress(target), Qt::CaseInsensitive) == 0 || text == target;
+    if (target.startsWith("tel:"))
+        return dials(text) == dials(target);
+    if (encoded(target).compare(target, Qt::CaseInsensitive) != 0)
+        return false;
+    return text.compare(target.startsWith("mailto:") ? target.mid(7) : shownAddress(target), Qt::CaseInsensitive) == 0 || text == target;
 }
 
 bool rightToLeft(const Signature &s) {
@@ -709,36 +737,53 @@ Signature checked(const QJsonObject &layout, const QVector<SignatureImage> &imag
 
 } // namespace
 
-Signature Signature::read(const QString &folder, QString *problem) {
-    problem->clear();
+namespace {
+
+Stored stored(const QString &folder) {
+    Stored s;
     QFile file(folder + '/' + signaturePath());
     if (!file.exists())
-        return {};
-    Signature s;
-    QVector<SignatureImage> images;
-    if (!file.open(QIODevice::ReadOnly)) {
-        *problem = file.errorString();
-    } else if (const QJsonDocument doc = QJsonDocument::fromJson(file.readAll()); !doc.isObject()) {
-        *problem = "it isn't a JSON object";
-    } else {
-        QJsonObject layout = doc.object();
-        static const QRegularExpression name(QRegularExpression::anchoredPattern("[0-9a-f]{32}\\.(png|jpg|gif)"));
-        for (const QJsonValue &v : layout.take("images").toArray()) {
-            // Only a name Kin gave it, so it never reads a file elsewhere.
-            const QString kept = v["file"].toString();
-            QFile in(folder + "/signature/" + kept);
-            if (!problem->isEmpty())
-                break;
-            if (!name.match(kept).hasMatch() || QFileInfo(in).isSymLink() || in.size() > maxPictureBytes || !in.open(QIODevice::ReadOnly))
-                *problem = "the picture \"" + v["id"].toString().left(40) + "\" is gone from " + folder.section('/', -1) + "/signature";
-            else if (*problem = readImage(v.toObject(), in.readAll(), &images); problem->isEmpty() && !kept.startsWith(images.last().hash()))
-                *problem = "the picture \"" + images.last().id + "\" was changed outside Kin";
-        }
-        s = checked(layout, images, problem);
+        return s;
+    QJsonDocument doc;
+    if (!file.open(QIODevice::ReadOnly))
+        s.problem = file.errorString();
+    else if (doc = QJsonDocument::fromJson(file.readAll()); !doc.isObject())
+        s.problem = "it isn't a JSON object";
+    if (!s.problem.isEmpty()) {
+        s.readable = false;
+        return s;
     }
+    s.signature.layout = doc.object();
+    static const QRegularExpression name(QRegularExpression::anchoredPattern(keptName));
+    for (const QJsonValue &v : s.signature.layout.take("images").toArray()) {
+        // Only a name Kin gave it, so it never reads a file elsewhere.
+        const QString kept = v["file"].toString();
+        QFile in(folder + "/signature/" + kept);
+        QString wrong;
+        QVector<SignatureImage> read = s.signature.images;
+        if (!name.match(kept).hasMatch() || QFileInfo(in).isSymLink() || in.size() > maxPictureBytes || !in.open(QIODevice::ReadOnly))
+            wrong = "the picture \"" + v["id"].toString().left(40) + "\" is gone from " + folder.section('/', -1) + "/signature";
+        else if (wrong = readImage(v.toObject(), in.readAll(), &read); wrong.isEmpty() && !kept.startsWith(read.last().hash()))
+            wrong = "the picture \"" + read.last().id + "\" was changed outside Kin";
+        if (wrong.isEmpty()) {
+            s.signature.images = read;
+        } else {
+            s.lost << v["id"].toString();
+            s.problem = s.problem.isEmpty() ? wrong : s.problem;
+        }
+    }
+    return s;
+}
+
+} // namespace
+
+Signature Signature::read(const QString &folder, QString *problem) {
+    const Stored s = stored(folder);
+    *problem = s.problem;
+    const Signature usable = checked(s.signature.layout, s.signature.images, problem);
     if (!problem->isEmpty())
         *problem = "your signature (" + signaturePath() + ") can't be used: " + *problem;
-    return s;
+    return usable;
 }
 
 Signature Signature::fromJson(const QJsonObject &answer, QString *problem) {
@@ -846,7 +891,9 @@ bool keepImage(const QString &folder, const Signature &now, const SignatureImage
         *reason = "Picture not saved: can't write " + signatureImagePath(image) + ": " + file.errorString();
         return false;
     }
-    QFileInfoList kept = QDir(folder + "/signature").entryInfoList({"*.png", "*.jpg", "*.gif"}, QDir::Files, QDir::Time | QDir::Reversed);
+    QFileInfoList kept = QDir(folder + "/signature").entryInfoList(QDir::Files, QDir::Time | QDir::Reversed);
+    static const QRegularExpression ours(QRegularExpression::anchoredPattern(keptName));
+    kept.removeIf([](const QFileInfo &i) { return !ours.match(i.fileName()).hasMatch(); });   // whatever else is there is yours
     for (qsizetype i = 0, over = kept.size() - 20; i < kept.size() && over > 0; ++i) {
         const bool shown = kept[i].filePath() == path || std::any_of(now.images.begin(), now.images.end(), [&](const SignatureImage &x) { return signatureImagePath(x).endsWith(kept[i].fileName()); });
         if (!shown && QFile::remove(kept[i].filePath()))
@@ -855,35 +902,46 @@ bool keepImage(const QString &folder, const Signature &now, const SignatureImage
     return true;
 }
 
+QString unreadable(const Stored &now) { return signaturePath() + " can't be read (" + now.problem + "); set the signature again, or reset it"; }
+
 } // namespace
 
 Result Writer::changeSignature(const QString &op, const QJsonObject &call, const Source &source, const Actor &actor,
-                               const std::function<QString(Signature &, QVector<SignatureError> &)> &change) {
+                               const std::function<QString(Stored &, QVector<SignatureError> &)> &change) {
     QVector<SignatureError> errors;
-    bool same = false;
+    bool same = false, mended = false;
     Result result = commit(start(op, actor, source, call), [&](Change &c, Files &files, QString *reason) {
-        QString problem;   // one that can't be read is replaced; the journal keeps its text
-        Signature now = Signature::read(m_folder, &problem);
+        Stored now = stored(m_folder);
         c.echo = change(now, errors);
-        if (errors.isEmpty() && !imagesProblem(now.images).isEmpty())
-            errors << SignatureError{"data", imagesProblem(now.images)};
+        if (errors.isEmpty() && !imagesProblem(now.signature.images).isEmpty())
+            errors << SignatureError{"data", imagesProblem(now.signature.images)};
         if (!errors.isEmpty()) {
             *reason = "Signature not changed: " + signatureProblem(errors) + (errors.size() > 1 ? "" : ".");
             return false;
         }
         const bool exists = files.exists(signaturePath());
         PersonText *p = exists ? files.open(signaturePath(), reason) : nullptr;
-        if (exists && !p)
-            return false;
-        const QString before = p ? p->text() : QString(), after = now.fileText();
-        if (before == after) {
+        QString before = p ? p->text() : QString();
+        const QString after = now.signature.fileText();
+        if (exists && !p) {
+            // One that isn't even text can still be replaced; the journal keeps what can be read of it.
+            QFile broken(m_folder + '/' + signaturePath());
+            if (!reason->endsWith("is not valid UTF-8") || !broken.open(QIODevice::ReadOnly))
+                return false;
+            before = QString::fromUtf8(broken.readAll());
+        }
+        for (const SignatureImage &i : std::as_const(now.signature.images)) {
+            QFile kept(m_folder + '/' + signatureImagePath(i));
+            if (kept.open(QIODevice::ReadOnly) && kept.readAll() == i.picture.data)
+                continue;
+            if (!keepImage(m_folder, now.signature, i, reason))
+                return false;
+            mended = true;
+        }
+        if (before == after && exists == !after.isEmpty()) {
             same = true;
             c.status = "error";   // so that nothing is written
             return false;
-        }
-        for (const SignatureImage &i : std::as_const(now.images)) {
-            if (!QFile::exists(m_folder + '/' + signatureImagePath(i)) && !keepImage(m_folder, now, i, reason))
-                return false;
         }
         if (after.isEmpty())
             files.remove(signaturePath());
@@ -895,14 +953,15 @@ Result Writer::changeSignature(const QString &op, const QJsonObject &call, const
         return true;
     });
     if (same)
-        return {"applied", {}, "The signature already was like that", {}, {}, {}, {}};
+        return {"applied", {}, mended ? "Signature: put the picture back" : "The signature already was like that", {}, {}, {}, {}};
     if (!errors.isEmpty())
         result.extra["errors"] = signatureErrors(errors);
     return result;
 }
 
 Result Writer::setSignature(const QJsonObject &layout, const Source &source, const Actor &actor) {
-    return changeSignature("set_signature", {}, source, actor, [&](Signature &s, QVector<SignatureError> &errors) {
+    return changeSignature("set_signature", {}, source, actor, [&](Stored &now, QVector<SignatureError> &errors) {
+        Signature &s = now.signature;
         errors = Signature::check(layout, s.images);
         s.layout = layout;
         return errors.isEmpty() ? "Signature: " + s.plain().section('\n', 0, 0).left(80) : QString();
@@ -910,8 +969,11 @@ Result Writer::setSignature(const QJsonObject &layout, const Source &source, con
 }
 
 Result Writer::addSignatureImage(const QString &id, const QByteArray &bytes, const Source &source, const Actor &actor) {
-    return changeSignature("add_signature_image", {{"image", id}}, source, actor, [&](Signature &s, QVector<SignatureError> &errors) {
+    return changeSignature("add_signature_image", {{"image", id}}, source, actor, [&](Stored &now, QVector<SignatureError> &errors) {
+        Signature &s = now.signature;
         QString problem;
+        if (!now.readable)
+            errors << SignatureError{{}, unreadable(now)};
         if (!idShape().match(id).hasMatch())
             errors << SignatureError{"id", "it is 1 to 32 lower case letters, digits and dashes, like logo"};
         const SignatureImage added{id, readPicture(bytes, &problem)};
@@ -919,7 +981,7 @@ Result Writer::addSignatureImage(const QString &id, const QByteArray &bytes, con
             errors << SignatureError{"data", problem};
         if (!errors.isEmpty())
             return QString();
-        const bool replaced = s.images.removeIf([&](const SignatureImage &i) { return i.id == id; });
+        const bool replaced = s.images.removeIf([&](const SignatureImage &i) { return i.id == id; }) || now.lost.contains(id);
         s.images << added;
         std::sort(s.images.begin(), s.images.end(), [](const SignatureImage &a, const SignatureImage &b) { return a.id < b.id; });
         if (!s.isEmpty())   // another shape may not fit where the old one did
@@ -929,19 +991,24 @@ Result Writer::addSignatureImage(const QString &id, const QByteArray &bytes, con
 }
 
 Result Writer::removeSignatureImage(const QString &id, const Source &source, const Actor &actor) {
-    return changeSignature("remove_signature_image", {{"image", id}}, source, actor, [&](Signature &s, QVector<SignatureError> &errors) {
+    return changeSignature("remove_signature_image", {{"image", id}}, source, actor, [&](Stored &now, QVector<SignatureError> &errors) {
+        Signature &s = now.signature;
         const QVector<SignatureImage> used = s.used();
-        if (!s.images.removeIf([&](const SignatureImage &i) { return i.id == id; }))
+        if (!now.readable)
+            errors << SignatureError{{}, unreadable(now)};
+        else if (!s.images.removeIf([&](const SignatureImage &i) { return i.id == id; }) && !now.lost.contains(id))
             errors << SignatureError{"id", "there is no picture \"" + id.left(40) + "\""};
         else if (std::any_of(used.begin(), used.end(), [&](const SignatureImage &i) { return i.id == id; }))
             errors << SignatureError{"id", "the signature still shows \"" + id + "\"; set it without that picture first"};
+        else if (!s.isEmpty())
+            errors = Signature::check(s.layout, s.images);
         return "Signature: removed the picture " + id;
     });
 }
 
 Result Writer::resetSignature(const Source &source, const Actor &actor) {
-    return changeSignature("reset_signature", {}, source, actor, [](Signature &s, QVector<SignatureError> &) {
-        s = {};
+    return changeSignature("reset_signature", {}, source, actor, [](Stored &now, QVector<SignatureError> &) {
+        now.signature = {};
         return QString("Signature: removed");
     });
 }

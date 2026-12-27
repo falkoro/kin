@@ -173,7 +173,7 @@ the text and a logo underneath:
 | `text`, `link` | `text` | one line; each line is a block of its own |
 | | `size` | pixels, 10 to 24; 14 without it |
 | | `weight` | `normal`, `semibold` or `bold` |
-| | `color` | like `#1f6f5c`, or `muted`; leave it out for main text |
+| | `color` | like `#1f6f5c`, or `muted`; leave it out for main text. One that can't be read on white is refused |
 | | `inline` | `true` puts it on the line of the text before it |
 | `link` | `href` | `https://…`, `mailto:` and one address, or `tel:` and digits |
 | | `underline` | without it, only when the text isn't the address itself |
@@ -214,7 +214,8 @@ below the 3,000,000 bytes that `kin-graph` can hand to Microsoft 365.
 
 PNG, JPEG and GIF. Kin looks at the bytes, not at the file's name, and keeps only
 the picture itself: where a photo was taken, comments and anything after its end
-are left out. A photo that a camera stored on its side is refused, since mail
+are left out. Of an animated GIF only the first picture stays, as that is what the
+send dialog shows. A photo that a camera stored on its side is refused, since mail
 programs disagree on which way up it goes; save it upright first. An SVG or a
 picture from the web is refused too.
 
@@ -229,7 +230,9 @@ learns that a mail was opened.
 Kin refuses a link whose text names another place than it goes to: `bank.example`
 on a link to `https://evil.example`, or one phone number on a link to another. A
 text without an address, like "Book a call", is fine; the send dialog, `kin send`
-and the plain-text version then show where it goes. There is no `http://`, no
+and the plain-text version then show where it goes. So they do for an address with
+letters that may only look like others, in the form that gives them away
+(`https://xn--…`), and for a phone number without its country. There is no `http://`, no
 address with a name or password in it, and no hidden character anywhere.
 
 ## How it looks in mail programs

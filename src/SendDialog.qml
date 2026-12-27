@@ -158,7 +158,8 @@ Popup {
                 horizontalAlignment: Text.AlignLeft
                 width: flick.width - 14
                 textFormat: Text.PlainText
-                text: (dialog.looks.links || []).map(l => l.text ? qsTr("“%1” links to %2").arg(l.text).arg(Words.ltr(l.target)) : qsTr("The picture links to %1").arg(Words.ltr(l.target))).join("\n")
+                // Both at once, so a "%2" in the text stays what it is.
+                text: (dialog.looks.links || []).map(l => l.text ? qsTr("“%1” links to %2").split(/(%[12])/).map(p => p === "%1" ? l.text : p === "%2" ? Words.ltr(l.target) : p).join("") : qsTr("The picture links to %1").arg(Words.ltr(l.target))).join("\n")
                 color: theme.text
                 font.pixelSize: theme.textSize + 1
                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere

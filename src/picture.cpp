@@ -72,18 +72,20 @@ int turned(const QByteArray &segment) {
         return number(part, 0, bytes);
     };
     const qsizetype directory = read(4, 4);
-    for (qint64 i = 0, count = read(directory, 2); i < count; ++i) {
+    const qint64 count = std::min<qint64>(read(directory, 2), tiff.size() / 12);   // no more than fit
+    for (qint64 i = 0; i < count; ++i) {
         if (read(directory + 2 + i * 12, 2) == 0x0112)
             return int(read(directory + 2 + i * 12 + 8, 2));
     }
     return 1;
 }
 
-// The same for a JPEG: out go the application segments (but for the ones that
-// say how to read its colours) and the comments.
+// The same for a JPEG: out go the comments and the application segments, but
+// for what says how to read its size and colours.
 QByteArray cleanJpeg(const QByteArray &in, Picture *p, QString *problem) {
     QByteArray out = in.left(2);
-    for (qsizetype at = 2; at + 4 <= in.size();) {
+    bool scanned = false;
+    for (qsizetype at = 2; at + 2 <= in.size();) {
         const uchar marker = uchar(in[at + 1]);
         if (uchar(in[at]) != 0xFF || marker == 0)
             return {};
@@ -91,6 +93,10 @@ QByteArray cleanJpeg(const QByteArray &in, Picture *p, QString *problem) {
             ++at;
             continue;
         }
+        if (marker == 0xD9)   // the end
+            return scanned && !p->size.isEmpty() ? out + in.mid(at, 2) : QByteArray();
+        if (at + 4 > in.size())
+            return {};
         const qsizetype length = number(in, at + 2, 2);
         if (length < 2 || at + 2 + length > in.size())
             return {};
@@ -102,24 +108,27 @@ QByteArray cleanJpeg(const QByteArray &in, Picture *p, QString *problem) {
             *problem = "this photo is stored on its side or mirrored, which mail programs show differently; turn it upright, save it and try again";
             return {};
         }
-        const bool colours = marker == 0xE0 || marker == 0xEE || (marker == 0xE2 && body.startsWith("ICC_PROFILE"));
-        if (colours || !(marker == 0xFE || (marker >= 0xE0 && marker <= 0xEF)))
+        if (marker == 0xE0 && body.startsWith(QByteArray("JFIF\0", 5)) && body.size() >= 14)
+            out += QByteArray("\xff\xe0\0\x10", 4) + body.left(12) + QByteArray(2, 0);   // without its thumbnail
+        else if (marker == 0xEE && body.startsWith("Adobe") && body.size() >= 12)
+            out += QByteArray("\xff\xee\0\x0e", 4) + body.left(12);
+        else if ((marker == 0xE2 && body.startsWith("ICC_PROFILE")) || !(marker == 0xFE || (marker >= 0xE0 && marker <= 0xEF)))
             out += in.mid(at, 2 + length);
         at += 2 + length;
         if (marker != 0xDA)
             continue;
+        scanned = true;
         // The picture itself runs until a marker that isn't part of it.
         const qsizetype from = at;
         while (at + 1 < in.size() && !(uchar(in[at]) == 0xFF && in[at + 1] != 0 && (uchar(in[at + 1]) < 0xD0 || uchar(in[at + 1]) > 0xD7)))
             ++at;
         out += in.mid(from, at - from);
-        if (at + 1 < in.size() && uchar(in[at + 1]) == 0xD9)
-            return p->size.isEmpty() ? QByteArray() : out + in.mid(at, 2);
     }
     return {};
 }
 
-// And a GIF: its frames and how often they repeat stay, comments and other programs' notes go.
+// And a GIF: its first picture stays, comments and other programs' notes go.
+// What moves goes too, since the window shows one picture and what it shows is what is sent.
 QByteArray cleanGif(const QByteArray &in, Picture *p) {
     const auto colours = [](uchar flags) { return flags & 0x80 ? qsizetype(3) << ((flags & 7) + 1) : 0; };
     if (in.size() < 13)
@@ -133,10 +142,7 @@ QByteArray cleanGif(const QByteArray &in, Picture *p) {
             from += 1 + uchar(in[from]);
         return from < in.size() ? from + 1 : qsizetype(-1);
     };
-    bool frame = false;
-    while (at + 1 < in.size() || (at < in.size() && in[at] == 0x3B)) {
-        if (in[at] == 0x3B)
-            return frame ? out + char(0x3B) : QByteArray();
+    while (at + 1 < in.size()) {
         const bool extension = in[at] == 0x21;
         if (!extension && in[at] != 0x2C)
             return {};
@@ -145,7 +151,6 @@ QByteArray cleanGif(const QByteArray &in, Picture *p) {
             if (at + 11 > in.size())
                 return {};
             blocks = at + 11 + colours(uchar(in[at + 9]));
-            frame = true;
         }
         const qsizetype next = past(blocks);
         if (next < 0)
@@ -153,8 +158,10 @@ QByteArray cleanGif(const QByteArray &in, Picture *p) {
         const uchar label = uchar(in[at + 1]);
         if (extension && label == 0xF9 && next - at >= 8)
             p->seeThrough |= in[at + 3] & 1;
-        if (!extension || label == 0xF9 || (label == 0xFF && in.mid(at + 3, 11) == "NETSCAPE2.0"))
+        if (!extension || label == 0xF9)
             out += in.mid(at, next - at);
+        if (!extension)
+            return out + char(0x3B);
         at = next;
     }
     return {};

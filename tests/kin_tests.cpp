@@ -1278,7 +1278,7 @@ private slots:
         agent.setActor({"claude-code", {}, true, {}});
         const auto signs = [&](const QString &name) {
             return agent.call("set-signature", {{"signature", QJsonObject{{"rows", QJsonArray{QJsonObject{{"columns", QJsonArray{QJsonObject{{"blocks", QJsonArray{
-                QJsonObject{{"type", "text"}, {"text", name}}, QJsonObject{{"type", "link"}, {"text", "Our shop"}, {"href", "https://shop.example"}},
+                QJsonObject{{"type", "text"}, {"text", name}}, QJsonObject{{"type", "link"}, {"text", "Our %2 shop"}, {"href", "https://shop.example"}},
                 QJsonObject{{"type", "image"}, {"image", "logo"}, {"alt", "Example Studio"}, {"radius", 6}}}}}}}}}}}}}).json["status"].toString();
         };
         QFile logo(KIN_FIXTURES "/signature/logo.png");
@@ -1307,18 +1307,19 @@ private slots:
         const QString html = part("sendPaper")->property("html").toString();
         QVERIFY(part("sendPaper")->isVisible() && !part("sendText")->isVisible());
         QVERIFY(html.contains("Hi &lt;b&gt;Sanne&lt;/b&gt;") && html.contains("Robin Example") && html.contains("<img src=\"data:image/png;base64,"));
+        QVERIFY(part("sendLinks")->property("text").toString().contains("“Our %2 shop” links to "));
         QVERIFY(part("sendLinks")->property("text").toString().contains("https://shop.example"));
         QVERIFY2(part("sendSigned")->property("text").toString().contains("Claude"), qPrintable(part("sendSigned")->property("text").toString()));
         o.key('p');
         QTRY_VERIFY(part("sendText")->isVisible() && !part("sendPaper")->isVisible());
-        QCOMPARE(part("sendText")->property("text").toString(), QString("Hi <b>Sanne</b>\n\n-- \nRobin Example\nOur shop: https://shop.example"));
+        QCOMPARE(part("sendText")->property("text").toString(), QString("Hi <b>Sanne</b>\n\n-- \nRobin Example\nOur %2 shop: https://shop.example"));
         o.key('p');
         QTRY_VERIFY(part("sendPaper")->isVisible());
         o.key('o');
         QTRY_VERIFY(o.board.log("opener").endsWith("mail.html\n"));
         QFile page(o.board.log("opener").trimmed());
         QVERIFY(page.open(QIODevice::ReadOnly));
-        QVERIFY(QString::fromUtf8(page.readAll()).contains("Our shop"));
+        QVERIFY(QString::fromUtf8(page.readAll()).contains("Our %2 shop"));
         QCOMPARE(page.permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
         page.remove();
 
@@ -1342,8 +1343,8 @@ private slots:
                     return i;
             return QVariantMap();
         };
-        QCOMPARE(newest()["before"].toString(), QString("Robin Example\nOur shop: https://shop.example"));
-        QCOMPARE(newest()["after"].toString(), QString("Robin E. Example\nOur shop: https://shop.example"));
+        QCOMPARE(newest()["before"].toString(), QString("Robin Example\nOur %2 shop: https://shop.example"));
+        QCOMPARE(newest()["after"].toString(), QString("Robin E. Example\nOur %2 shop: https://shop.example"));
         QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
     }
 
