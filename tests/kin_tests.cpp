@@ -1082,10 +1082,15 @@ private slots:
         Open o;
         QVERIFY(o.start());
         const QString before = o.board.file("people/amara-okafor.md");
+        // The window knows of a write once it has read everything again, a moment after the file changed.
+        const auto count = [&] { return o.board.backend->changes().size(); };
+        const qsizetype changes = count();
         o.key('d');
         QTRY_VERIFY(o.board.file("people/amara-okafor.md") != before);
+        QTRY_COMPARE(count(), changes + 1);
         o.key('Z', Qt::ControlModifier);
         QTRY_COMPARE(o.board.file("people/amara-okafor.md"), before);
+        QTRY_COMPARE(count(), changes + 2);
         o.key('Z', Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(o.board.file("people/amara-okafor.md") != before);
     }
