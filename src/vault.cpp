@@ -227,7 +227,7 @@ void Vault::refresh() {
             closedir(dir);
             if (!meanwhile && (!lately || again))
                 break;
-            for (qsizetype i = already.isEmpty() ? first : pending.size() - 1; i < pending.size(); ++i)
+            for (qsizetype i = first; i < pending.size(); ++i)
                 already << pending[i].path;
         }
     }
