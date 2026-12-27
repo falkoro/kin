@@ -16,6 +16,7 @@
 #include "settings.h"
 #include "shortform.h"
 #include "personfile.h"
+#include "signature.h"
 #include "vault.h"
 #include "vcard.h"
 #include "writer.h"
@@ -1676,7 +1677,7 @@ private slots:
     void theMessage() {
         Mail mail{"Zoë \"Z\" Example", "zoe@me.example", "sanne@acme.example", "Offerte voor 40 plaatsen – één prijs, tot en met januari 😀",
                   QString::fromUtf8("Hoi Sanne,\n\nFrom here on = fine.\n.\nEén regel ") + QString(200, 'x') + QString::fromUtf8(" 😀 \nGroet"),
-                  mid, QDateTime(QDate(2026, 12, 14), QTime(9, 12, 3), QTimeZone::fromSecondsAheadOfUtc(3600))};
+                  mid, QDateTime(QDate(2026, 12, 14), QTime(9, 12, 3), QTimeZone::fromSecondsAheadOfUtc(3600)), {}};
         const QByteArray m = message(mail);
         for (const char c : m)
             QVERIFY(c == '\n' || (uchar(c) >= 0x20 && uchar(c) < 0x7f));
@@ -1688,11 +1689,12 @@ private slots:
         for (const QByteArray &line : m.left(blank).split('\n'))
             if (!line.startsWith(' '))
                 headers << QString::fromLatin1(line.split(':').first());
-        QCOMPARE(headers, (QStringList{"From", "To", "Subject", "Date", "Message-ID", "MIME-Version", "Content-Type", "Content-Transfer-Encoding"}));
+        QCOMPARE(headers, (QStringList{"From", "To", "Subject", "Date", "Message-ID", "MIME-Version", "Content-Type"}));
         QVERIFY(m.contains("\nTo: sanne@acme.example\n"));
         QVERIFY(m.contains("\nDate: 14 Dec 2026 09:12:03 +0100\n") || m.contains("\nDate: Mon, 14 Dec 2026 09:12:03 +0100\n"));
-        // Read back, the text is what was shown.
-        QByteArray body = m.mid(blank + 2);
+        // Read back, the text is what was shown. test_cli.py reads the whole message with Python's email.
+        const qsizetype text = m.indexOf("quoted-printable\n\n") + 18;
+        QByteArray body = m.mid(text, m.indexOf("\n--=_kin", text) - text);
         body.replace("=\n", "");
         QByteArray plain;
         for (qsizetype i = 0; i < body.size(); ++i) {
@@ -1797,7 +1799,7 @@ private slots:
     void anOutcomeToldTwiceIsRecordedOnce() {
         Board b;
         const auto told = [&](const QString &id, const QString &outcome) {
-            b.w().startMail(id, draft(b, id).version(), mid, you);
+            b.w().startMail(id, draft(b, id).version(), {}, mid, you);
             const Result first = b.w().endMail(id, mid, outcome, "", false, you, kToday);
             const QStringList lines = b.journalLines();
             const Result again = b.w().endMail(id, mid, outcome, "", false, you, kToday);
@@ -1810,7 +1812,7 @@ private slots:
         QCOMPARE(file.count("mail out: Your quote"), 1);
         // Another outcome, or an agent asking, is still refused.
         const QString id = drafted(b);
-        b.w().startMail(id, draft(b, id).version(), mid, you);
+        b.w().startMail(id, draft(b, id).version(), {}, mid, you);
         QCOMPARE(b.w().endMail(id, mid, "not_sent", "", false, you, kToday).status, QString("applied"));
         QCOMPARE(b.w().endMail(id, mid, "sent", "", false, you, kToday).status, QString("refused"));
         QCOMPARE(b.w().endMail(id, mid, "not_sent", "", false, claude, kToday).status, QString("refused"));
@@ -1865,19 +1867,19 @@ private slots:
         Board b;
         const QString id = drafted(b);
         const QString version = draft(b, id).version();
-        QCOMPARE(b.w().startMail(id, version, mid, claude).status, QString("refused"));
-        QCOMPARE(b.w().startMail(id, version, mid, Actor{"api", "phone", true, {}}).status, QString("refused"));
-        QCOMPARE(b.w().startMail(id, version, "<x>\nBcc: b@x.example", you).status, QString("refused"));
+        QCOMPARE(b.w().startMail(id, version, {}, mid, claude).status, QString("refused"));
+        QCOMPARE(b.w().startMail(id, version, {}, mid, Actor{"api", "phone", true, {}}).status, QString("refused"));
+        QCOMPARE(b.w().startMail(id, version, {}, "<x>\nBcc: b@x.example", you).status, QString("refused"));
         // Changed after it was read.
         b.w().changeDraft(id, {{"text", "Hi Sanne,\n\nHere it is, cheaper."}}, typed, claude);
-        const Result changed = b.w().startMail(id, version, mid, you);
+        const Result changed = b.w().startMail(id, version, {}, mid, you);
         QCOMPARE(changed.status, QString("refused"));
         QVERIFY(changed.extra["changed"].toBool());
         QCOMPARE(draft(b, id).state, QString());
 
         const QString now = draft(b, id).version();
-        QCOMPARE(b.w().startMail(id, now, mid, you).status, QString("applied"));
-        QCOMPARE(b.w().startMail(id, now, mid, you).status, QString("refused"));
+        QCOMPARE(b.w().startMail(id, now, {}, mid, you).status, QString("applied"));
+        QCOMPARE(b.w().startMail(id, now, {}, mid, you).status, QString("refused"));
         QCOMPARE(b.w().changeDraft(id, {{"subject", "Other"}}, typed, you).status, QString("refused"));
         QCOMPARE(b.w().dropDraft(id, you).status, QString("refused"));
         // Cut off: after a while nobody knows, and it still can't go again.
@@ -1894,7 +1896,7 @@ private slots:
         Board b;
         b.w().setOutreach("Sanne", "to contact", you);
         const QString id = drafted(b);
-        b.w().startMail(id, draft(b, id).version(), mid, you);
+        b.w().startMail(id, draft(b, id).version(), {}, mid, you);
         const Result sent = b.w().endMail(id, mid, "sent", "", false, you, kToday);
         QCOMPARE(sent.status, QString("applied"));
         const QString file = b.read("people/sanne-bakker.md");
@@ -1914,7 +1916,7 @@ private slots:
                 b.w().undo(c["id"].toString(), -1, you, true);
         }
         QVERIFY(readDrafts(b.dir.path()).isEmpty());
-        QCOMPARE(b.w().startMail(id, "x", mid, you).status, QString("error"));
+        QCOMPARE(b.w().startMail(id, "x", {}, mid, you).status, QString("error"));
     }
 
     void mergeAndForgetTakeDraftsAlong() {
@@ -1926,7 +1928,7 @@ private slots:
         QCOMPARE(b.w().merge("S. Bakker", "Sanne Bakker", you).status, QString("applied"));
         QCOMPARE(draft(b, id).person, QString("p-sb22"));
         QVERIFY(b.read("people/s-bakker.md").contains("\noutreach: replied\n"));
-        b.w().startMail(id, draft(b, id).version(), mid, you);
+        b.w().startMail(id, draft(b, id).version(), {}, mid, you);
         b.w().endMail(id, mid, "sent", "", false, you, kToday);
         QCOMPARE(b.w().writeDraft("p-sb22", "", "Umbrella", "Hi", typed, you).status, QString("refused"));   // two addresses now: say which
         QCOMPARE(b.w().writeDraft("p-sb22", "s@bakker.example", "Umbrella", "Hi", typed, you).status, QString("applied"));
@@ -1949,6 +1951,277 @@ private slots:
         QCOMPARE(countOf(seen.problems, "outreach \"perhaps\" can't be read"), 1);
         // A status Kin can't read may be a no, so it isn't mailed.
         QCOMPARE(b.w().writeDraft("Lena", "", "Hi", "Hi", typed, you).status, QString("refused"));
+    }
+};
+
+// The signature under every mail: what it may hold, how it is changed, and
+// that what goes out is what was looked at.
+class SignatureTests : public QObject {
+    Q_OBJECT
+
+    const Actor you{};
+    const Actor claude{"claude-code", "laptop", true, {}};
+    const Source typed{"typed", "", "", "", "2026-12-14T09:12:00"};
+
+    static QByteArray fixture(const char *name) {
+        QFile f(QString(KIN_FIXTURES "/signature/") + name);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    }
+    static QJsonObject json(const QByteArray &text) {
+        const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(text).replace('\'', '"'));
+        return doc.object();
+    }
+    // One text and whatever else, in one column.
+    static QJsonObject blocks(const QByteArray &more) { return json("{'rows':[{'columns':[{'blocks':[{'type':'text','text':'Zoe'}," + more + "]}]}]}"); }
+    static QStringList fields(const QJsonObject &layout, const QVector<SignatureImage> &images = {}) {
+        QStringList out;
+        for (const SignatureError &e : Signature::check(layout, images))
+            out << e.field;
+        return out;
+    }
+    static QVector<SignatureImage> pictures() {
+        QString problem;
+        return {{"logo", readPicture(fixture("logo.png"), &problem)}, {"me", readPicture(fixture("portrait.jpg"), &problem)}};
+    }
+    const QJsonObject zoe = json("{'details':{'name':'Zoe Example','role':'Maker','phone':'+31 (0)20 555 01 23','email':'zoe@me.example','website':'www.me.example'}}");
+
+private slots:
+    void onlyThePictureStays() {
+        const QList<std::tuple<const char *, const char *, QSize>> all{
+            {"logo.png", "image/png", {480, 96}}, {"portrait.jpg", "image/jpeg", {144, 144}}, {"dot.gif", "image/gif", {12, 12}}};
+        for (const auto &[name, type, size] : all) {
+            const QByteArray bytes = fixture(name);
+            QString problem;
+            const Picture p = readPicture(bytes + "and something after it", &problem);
+            QVERIFY2(problem.isEmpty(), qPrintable(problem));
+            QCOMPARE(p.type, QByteArray(type));
+            QCOMPARE(p.size, size);
+            QVERIFY(bytes.contains("a private note"));
+            QVERIFY(!p.data.contains("a private note") && !p.data.contains("something after"));
+            QCOMPARE(readPicture(p.data, &problem).data, p.data);
+            // Cut off anywhere, it is refused and never read past its end.
+            for (qsizetype n = 0; n < p.data.size() - 1; n += 7) {
+                readPicture(p.data.left(n), &problem);
+                QVERIFY2(!problem.isEmpty(), qPrintable(QString("%1 %2").arg(name).arg(n)));
+            }
+        }
+    }
+
+    void whatIsNoPicture() {
+        QString problem;
+        for (const QByteArray &bytes : {QByteArray(), QByteArray("<svg xmlns='http://www.w3.org/2000/svg'/>"), QByteArray("RIFF....WEBP"), QByteArray("\x89PNG\r\n\x1a\n"), QByteArray("GIF89a")}) {
+            QVERIFY(readPicture(bytes, &problem).data.isEmpty());
+            QVERIFY(!problem.isEmpty());
+        }
+        QByteArray wrong = fixture("logo.png");
+        wrong[20] = char(wrong[20] ^ 1);   // its size, so its checksum is off
+        readPicture(wrong, &problem);
+        QCOMPARE(problem, QString("the picture is damaged"));
+        // A photo that a camera held on its side.
+        QByteArray turned = fixture("portrait.jpg");
+        turned.insert(2, QByteArray("\xff\xe1\x00\x22" "Exif\0\0" "MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0", 36));
+        readPicture(turned, &problem);
+        QVERIFY2(problem.contains("on its side"), qPrintable(problem));
+        // Too big in bytes: more picture than a mail should carry.
+        QByteArray big = fixture("dot.gif");
+        const qsizetype frame = big.indexOf(',');
+        const QByteArray one = big.mid(frame, big.size() - 1 - frame);
+        while (big.size() < maxPictureBytes + 1000)
+            big.insert(big.size() - 1, one);
+        readPicture(big, &problem);
+        QVERIFY2(problem.contains("200 KB is the most"), qPrintable(problem));
+    }
+
+    void linksSayWhereTheyGo() {
+        const QString bank = "https://www.bank.example/pay";
+        for (const auto &[target, text] : QList<std::pair<QString, QString>>{
+                 {bank, "Our website"}, {bank, "bank.example"}, {bank, "https://bank.example/pay"}, {bank, "www.BANK.example/pay."}, {bank, "Offices in Utrecht, Ede etc. since 1.2"},
+                 {"mailto:zoe@me.example", "Zoe@me.example"}, {"mailto:zoe@me.example", "Mail me"}, {"tel:+31205550123", "+31 (0)20 555 01 23"},
+                 {"tel:+31205550123", "020 555 01 23"}, {"tel:+31205550123", "Call me"}, {QString::fromUtf8("https://bücher.example"), QString::fromUtf8("bücher.example")}})
+            QVERIFY2(linkProblem(target, text).isEmpty(), qPrintable(text + ": " + linkProblem(target, text)));
+        for (const auto &[target, text] : QList<std::pair<QString, QString>>{
+                 {"http://bank.example", "x"}, {"javascript:alert(1)", "x"}, {"data:text/html,x", "x"}, {"file:///etc/passwd", "x"}, {"//bank.example", "x"}, {"HTTPS://bank.example", "x"},
+                 {"https://bank.example@evil.example", "x"}, {"https://localhost", "x"}, {"https://127.0.0.1", "x"}, {"https://bank.example/ x", "x"},
+                 {"mailto:zoe@me.example?bcc=x@evil.example", "x"}, {"mailto:a@b.example,c@d.example", "x"}, {"tel:*21*0205550123#", "x"},
+                 {"https://evil.example", "bank.example"}, {"https://evil.example", "https://bank.example"}, {"https://evil.example/bank.example", "Go to www.bank.example today"},
+                 {bank, "bank.example/other"}, {bank, "bank.example:8443/pay"}, {"https://evil.example", QString::fromUtf8("bank。example")}, {"https://evil.example", QString::fromUtf8("bank．example")},
+                 {"https://evil.example", QString("bank") + QChar(0x200D) + ".example"}, {"https://bank.example", QString::fromUtf8("bаnk.example")},   // that а is Cyrillic
+                 {"https://evil.example", "zoe@me.example"}, {"mailto:evil@x.example", "zoe@me.example"}, {"mailto:zoe@me.example", "bank.example"},
+                 {"tel:+31900000000", "+31 20 555 01 23"}, {"tel:+31205550123", "bank.example"}})
+            QVERIFY2(!linkProblem(target, text).isEmpty(), qPrintable(target + " " + text));
+    }
+
+    void eachFieldIsNamed() {
+        QCOMPARE(fields(zoe), QStringList());
+        QCOMPARE(fields({}), QStringList(""));
+        QCOMPARE(fields(json("{'details':{'name':'a'},'rows':[]}")), QStringList(""));
+        QCOMPARE(fields(json("{'details':{'role':'x','phnoe':'1','email':'a@b.example, c@d.example','website':'http://x.example','accent':'red','image':'logo'},'font':'Comic'}")),
+                 (QStringList{"font", "details.phnoe", "details.name", "details.email", "details.website", "details.accent", "details.image"}));
+        QCOMPARE(fields(json("{'html':'<b>x</b>','details':{'name':'a'}}")), QStringList("html"));
+        QCOMPARE(fields(json("{'rows':[{'columns':[{'blocks':[{'type':'image','image':'logo','alt':''}]}]}]}"), pictures()), QStringList("rows"));   // pictures only
+        const QString at = "rows[0].columns[0].blocks[1].";
+        const QList<std::pair<const char *, const char *>> wrong{
+            {"{'type':'html','html':'<b>'}", "type"}, {"{'type':'text','text':'a\\nb'}", "text"}, {"{'type':'text','text':'a\\u202eb'}", "text"}, {"{'type':'text','text':' '}", "text"},
+            {"{'type':'text','text':'a','size':9}", "size"}, {"{'type':'text','text':'a','size':12.5}", "size"}, {"{'type':'text','text':'a','size':'14'}", "size"},
+            {"{'type':'text','text':'a','weight':'900'}", "weight"}, {"{'type':'text','text':'a','color':'#fff;x:y'}", "color"}, {"{'type':'text','text':'a','style':'x'}", "style"},
+            {"{'type':'text','text':'a','space':41}", "space"}, {"{'type':'text','text':'a','inline':true,'space':2}", "space"},
+            {"{'type':'link','text':'bank.example','href':'https://evil.example'}", "href"}, {"{'type':'link','text':'a','href':'javascript:x'}", "href"}, {"{'type':'link','text':'a'}", "href"},
+            {"{'type':'image','image':'other','alt':''}", "image"}, {"{'type':'image','image':'https://x.example/a.png','alt':''}", "image"}, {"{'type':'image','image':'logo'}", "alt"},
+            {"{'type':'image','image':'logo','alt':'','width':321}", "width"}, {"{'type':'image','image':'logo','alt':'bank.example','href':'https://evil.example'}", "href"},
+            {"{'type':'divider','thickness':5}", "thickness"}, {"{'type':'divider','color':'url(x)'}", "color"}};
+        for (const auto &[block, field] : wrong) {
+            const QStringList found = fields(blocks(block), pictures());
+            QVERIFY2(found.value(0) == at + field, qPrintable(QString(block) + " -> " + found.join(' ')));
+        }
+        // Too wide for a phone: 200 beside 200.
+        QCOMPARE(fields(json("{'rows':[{'columns':[{'width':200,'blocks':[{'type':'text','text':'a'}]},{'width':200,'blocks':[{'type':'text','text':'b'}]}]}]}")), QStringList("rows[0]"));
+        QCOMPARE(fields(json("{'rows':[{'columns':[{'width':50,'blocks':[{'type':'text','text':'a'},{'type':'divider','width':90}]}]}]}")), QStringList("rows[0].columns[0].width"));
+    }
+
+    void bothVersionsSayTheSame() {
+        const Signature s{zoe, {}};
+        QCOMPARE(s.plain(), QString("Zoe Example\nMaker\n+31 (0)20 555 01 23\nzoe@me.example\nwww.me.example"));
+        QCOMPARE(mailText("Hi", s), "Hi\n\n-- \n" + s.plain());
+        QCOMPARE(mailText("Hi", {}), QString("Hi"));
+        const QString html = mailHtml("Hi <b>\n  there & http://a.example/?x=1&y=\"2\".\n\nBye", s, embedded);
+        QVERIFY(html.contains(">Hi &lt;b&gt;<br>\n&nbsp; there &amp; <a href=\"http://a.example/?x=1&amp;y=\">http://a.example/?x=1&amp;y=</a>&quot;2&quot;.</p>"));
+        QVERIFY(html.contains("<a href=\"tel:+31205550123\""));
+        QVERIFY(html.contains("<a href=\"mailto:zoe@me.example\"") && html.contains("<a href=\"https://www.me.example\""));
+        for (const char *none : {"<script", "http-equiv", "<link", "@import", "url(", "<img"})
+            QVERIFY2(!html.contains(QLatin1String(none)), none);
+        // A link whose words don't say where it goes: the plain version and the owner get the address.
+        const Signature shop{blocks("{'type':'link','text':'Our shop','href':'https://shop.example/a?b=1','size':12},{'type':'text','text':'and more','inline':true},"
+                                    "{'type':'image','image':'logo','alt':'Example Studio','href':'https://studio.example'},{'type':'image','image':'me','alt':'','radius':8}"), pictures()};
+        QCOMPARE(signatureProblem(Signature::check(shop.layout, shop.images)), QString());
+        QCOMPARE(shop.plain(), QString("Zoe\nOur shop: https://shop.example/a?b=1 and more\nExample Studio: https://studio.example"));
+        QCOMPARE(shop.links().size(), 2);
+        QVERIFY(!shop.links()[0].named && !shop.links()[1].named);
+        const QString pictured = shop.html(fromMail);
+        QCOMPARE(pictured.count("<img src=\"cid:"), 2);
+        QVERIFY(pictured.contains("alt=\"Example Studio\"") && pictured.contains("alt=\"\"") && pictured.contains("border-radius:8px"));
+        // What someone wrote can't leave its attribute or its element.
+        const Signature odd{json("{'details':{'name':'<img src=x onerror=1>','role':'\\\"><script>','note':'</p></table>'}}"), {}};
+        QCOMPARE(signatureProblem(Signature::check(odd.layout, {})), QString());
+        QVERIFY(!odd.html(embedded).contains("<img") && !odd.html(embedded).contains("<script") && odd.html(embedded).contains("&lt;/p&gt;"));
+    }
+
+    void rightToLeftTurnsItRound() {
+        const Signature s{QJsonObject{{"details", QJsonObject{{"name", QString::fromUtf8("ليلى مثال")}, {"role", QString::fromUtf8("مديرة")}, {"organisation", QString::fromUtf8("استوديو")}, {"phone", "+31 20 555 01 23"}, {"image", "me"}}}}, pictures()};
+        const QString html = s.html(fromMail);
+        QVERIFY(html.contains("<div dir=\"rtl\" align=\"right\">"));
+        QVERIFY(html.indexOf("<img") > html.indexOf(QString::fromUtf8("ليلى")));   // so it stands on the right
+        QVERIFY(s.plain().contains(QString::fromUtf8("مديرة، استوديو")));
+        QJsonObject left = s.layout;
+        left["direction"] = "ltr";
+        QVERIFY(Signature({left, s.images}).html(fromMail).contains("<div dir=\"ltr\" align=\"left\">"));
+    }
+
+    void anAgentMayChangeItAndYouCanUndoIt() {
+        Board b;
+        QString problem;
+        QVERIFY(Signature::read(b.dir.path(), &problem).isEmpty() && problem.isEmpty());
+        QCOMPARE(signatureJson(b.dir.path(), b.w().journal(), false)["version"].toString(), QString());
+        const Result set = b.w().setSignature(zoe, typed, claude);
+        QCOMPARE(set.status, QString("applied"));
+        QCOMPARE(set.echo, QString("Signature: Zoe Example"));
+        QJsonObject now = signatureJson(b.dir.path(), b.w().journal(), false);
+        QCOMPARE(now["changed_by"].toString(), QString("claude-code on laptop"));
+        QVERIFY(!now["changed"].toString().isEmpty() && !now["version"].toString().isEmpty());
+        QCOMPARE(b.w().setSignature(zoe, typed, claude).change, QString());   // nothing to do
+        QCOMPARE(b.journalLines().size(), 1);
+
+        const Result refused = b.w().setSignature(json("{'details':{'name':''}}"), typed, claude);
+        QCOMPARE(refused.status, QString("refused"));
+        QCOMPARE(refused.extra["errors"].toArray().at(0)["field"].toString(), QString("details.name"));
+        QCOMPARE(signatureJson(b.dir.path(), b.w().journal(), false)["version"], now["version"]);
+
+        // By hand is noticed too.
+        put(b.dir.path(), "signature.json", QByteArray("{\"details\":{\"name\":\"By hand\"}}"));
+        now = signatureJson(b.dir.path(), b.w().journal(), false);
+        QCOMPARE(now["plain"].toString(), QString("By hand"));
+        QCOMPARE(now["changed_by"].toString(), QString(""));
+        QCOMPARE(b.w().undo(set.change, -1, you).status, QString("conflict"));
+        QCOMPARE(b.w().resetSignature(typed, you).status, QString("applied"));
+        QVERIFY(!QFile::exists(b.dir.path() + "/signature.json"));
+        QCOMPARE(b.w().undo({}, -1, you).status, QString("applied"));
+        QVERIFY(b.read("signature.json").contains("By hand"));
+    }
+
+    void picturesComeAndGo() {
+        Board b;
+        const QString folder = b.dir.path();
+        QCOMPARE(b.w().addSignatureImage("Logo!", fixture("logo.png"), typed, claude).extra["errors"].toArray().at(0)["field"].toString(), QString("id"));
+        QCOMPARE(b.w().addSignatureImage("logo", "<svg/>", typed, claude).extra["errors"].toArray().at(0)["field"].toString(), QString("data"));
+        QCOMPARE(b.w().addSignatureImage("logo", fixture("logo.png"), typed, claude).status, QString("applied"));
+        const QByteArray loose = signatureJson(folder, b.w().journal(), true)["images"].toArray().at(0)["data"].toString().toLatin1();
+        QVERIFY(!QByteArray::fromBase64(loose).contains("a private note"));
+        QJsonObject layout = zoe, details = zoe["details"].toObject();
+        details["image"] = "logo";
+        layout["details"] = details;
+        QCOMPARE(b.w().setSignature(layout, typed, claude).status, QString("applied"));
+        QString problem;
+        const QString first = Signature::read(folder, &problem).version();
+        QCOMPARE(b.w().removeSignatureImage("logo", typed, claude).status, QString("refused"));   // it is shown
+        // A spare one doesn't change what goes out; another logo does.
+        QCOMPARE(b.w().addSignatureImage("me", fixture("portrait.jpg"), typed, claude).status, QString("applied"));
+        QCOMPARE(Signature::read(folder, &problem).version(), first);
+        const Result other = b.w().addSignatureImage("logo", fixture("dot.gif"), typed, claude);
+        QCOMPARE(other.status, QString("applied"));
+        QVERIFY(Signature::read(folder, &problem).version() != first);
+        QCOMPARE(b.w().undo(other.change, -1, you).status, QString("applied"));
+        QCOMPARE(Signature::read(folder, &problem).version(), first);
+        for (const char *id : {"a", "b"})
+            QCOMPARE(b.w().addSignatureImage(id, fixture("dot.gif"), typed, claude).status, QString("applied"));
+        QCOMPARE(b.w().addSignatureImage("c", fixture("dot.gif"), typed, claude).status, QString("refused"));   // four is the most
+
+        // A file that is gone, changed or from elsewhere is never quietly left out.
+        const QString kept = folder + "/signature/" + QDir(folder + "/signature").entryList({"*.png"}).value(0);
+        QVERIFY(QFile::rename(kept, kept + ".away"));
+        QVERIFY(Signature::read(folder, &problem).isEmpty());
+        QVERIFY2(problem.contains("\"logo\" is gone"), qPrintable(problem));
+        QCOMPARE(lint(b.w(), false, you).problems.last().file, QString("signature.json"));
+        QFile changed(kept);
+        QVERIFY(changed.open(QIODevice::WriteOnly) && changed.write(fixture("dot.gif")) > 0);
+        changed.close();
+        Signature::read(folder, &problem);
+        QVERIFY2(problem.contains("changed outside Kin"), qPrintable(problem));
+        put(folder, "signature.json", QByteArray("{\"details\":{\"name\":\"a\",\"image\":\"x\"},\"images\":[{\"id\":\"x\",\"file\":\"../people/sanne-bakker.md\"}]}"));
+        QVERIFY(Signature::read(folder, &problem).isEmpty() && problem.contains("\"x\" is gone"));
+    }
+
+    void nothingGoesWhenItChanged() {
+        Board b;
+        const QString id = b.w().writeDraft("Sanne", "", "Your quote", "Hi", typed, claude).extra["draft"].toString();
+        const QString mid = "<kin.20261214091203.abcdefgh@example.com>", version = readDrafts(b.dir.path()).value(0).version();
+        QCOMPARE(b.w().setSignature(zoe, typed, claude).status, QString("applied"));
+        QString problem;
+        const QString seen = Signature::read(b.dir.path(), &problem).version();
+        for (const QString &other : {QString(), QString("x")}) {   // looked before there was one
+            const Result r = b.w().startMail(id, version, other, mid, you);
+            QCOMPARE(r.status, QString("refused"));
+            QVERIFY2(r.extra["changed"].toBool() && r.reason.contains("signature changed since you looked"), qPrintable(r.reason));
+        }
+        const QByteArray whole = b.read("signature.json").toUtf8();
+        put(b.dir.path(), "signature.json", "{\"details\":");
+        QVERIFY(b.w().startMail(id, version, seen, mid, you).reason.contains("can't be used"));
+        put(b.dir.path(), "signature.json", whole);
+        QCOMPARE(b.w().startMail(id, version, seen, mid, you).status, QString("applied"));
+    }
+
+    // The dialog's version and the message's are worked out from the command's answer.
+    void theAnswerReadsBackTheSame() {
+        const QJsonObject layout = json("{'details':{'name':'Zoe','image':'logo'}}");
+        Board b;
+        QCOMPARE(b.w().addSignatureImage("logo", fixture("logo.png"), typed, you).status, QString("applied"));
+        QCOMPARE(b.w().setSignature(layout, typed, you).status, QString("applied"));
+        const QJsonObject answer = signatureJson(b.dir.path(), b.w().journal(), true);
+        QString problem;
+        const Signature s = Signature::fromJson(answer, &problem);
+        QCOMPARE(problem, QString());
+        QCOMPARE(s.version(), answer["version"].toString());
+        QJsonObject bad = answer;
+        bad["images"] = QJsonArray();
+        QVERIFY(Signature::fromJson(bad, &problem).isEmpty() && !problem.isEmpty());
     }
 };
 
@@ -2270,6 +2543,7 @@ int main(int argc, char **argv) {
     { ShortFormTests t; failed |= QTest::qExec(&t, argc, argv); }
     { AgentTests t; failed |= QTest::qExec(&t, argc, argv); }
     { OutboundTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { SignatureTests t; failed |= QTest::qExec(&t, argc, argv); }
     { BackupTests t; failed |= QTest::qExec(&t, argc, argv); }
     { VcardTests t; failed |= QTest::qExec(&t, argc, argv); }
     return failed;

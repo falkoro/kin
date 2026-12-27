@@ -492,7 +492,7 @@ private:
             session = &it->second;
         } else if (message.toObject()["method"].toString() == "initialize") {
             expire();
-            McpContext context{m_writer, device, r.query.queryItemValue("scope") == "upkeep", {}, {}, {}, true};
+            McpContext context{m_writer, device, r.query.queryItemValue("scope") == "upkeep", {}, {}, {}, true, true, r.query.queryItemValue("cards") == "1"};
             if (const QString s = r.query.queryItemValue("sentence"); !s.isEmpty()) {
                 // A sentence opens one session, for the computer it was typed on.
                 const Sentence typed = m_sentences.take(s);

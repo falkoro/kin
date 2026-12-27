@@ -159,6 +159,15 @@ function writtenBy(draft, today) {
     return draft.changed_by ? qsTr("%1; changed by %2").arg(by).arg(agent(draft.changed_by)) : by;
 }
 
+// Who changed the signature last: "Signature last changed by Claude, 09:12".
+function signedBy(signature, today) {
+    if (!signature.changed)
+        return "";
+    const at = when(signature.changed, today);
+    return signature.changed_by ? qsTr("Signature last changed by %1, %2").arg(agent(signature.changed_by)).arg(at)
+                                : qsTr("Signature last changed outside Kin, %1").arg(at);
+}
+
 // The agent's name from an actor: "claude-code on laptop" → "Claude".
 function agent(actor) {
     const client = (actor || "").split(" on ")[0];
@@ -244,6 +253,10 @@ function label(item) {
     case "set_outreach": return qsTr("Outreach");
     case "draft":
     case "change_draft": return qsTr("Draft");
+    case "set_signature":
+    case "add_signature_image":
+    case "remove_signature_image":
+    case "reset_signature": return qsTr("Signature");
     case "drop_draft": return qsTr("Dropped");
     case "mail_not_sent":
     case "mail_unsure": return qsTr("Outbox");

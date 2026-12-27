@@ -6,6 +6,7 @@
 
 #include "dates.h"
 #include "lint.h"
+#include "mail.h"
 #include "outbound.h"
 #include "settings.h"
 
@@ -90,6 +91,59 @@ QJsonObject draftJson(const Vault &vault, const Draft &d) {
         o["message_id"] = d.messageId;
     }
     return o;
+}
+
+// The mail or the signature as it would go, from the function that builds the
+// message. `signature` and `images` are ones nobody saved yet.
+CommandResult previewSignature(const QJsonObject &a, Context &c) {
+    QString problem;
+    Signature s = Signature::read(c.writer.folder(), &problem);
+    const QJsonObject added = a["images"].toObject();
+    QVector<SignatureError> errors;
+    for (const QString &id : added.keys()) {
+        QString wrong;
+        const Picture picture = readPicture(QByteArray::fromBase64(added[id].toString().toLatin1()), &wrong);
+        s.images.removeIf([&](const SignatureImage &i) { return i.id == id; });
+        if (wrong.isEmpty())
+            s.images << SignatureImage{id, picture};
+        else
+            errors << SignatureError{"images." + id, wrong};
+    }
+    if (a["signature"].isObject()) {
+        problem.clear();
+        s.layout = a["signature"].toObject();
+    }
+    if (!problem.isEmpty())
+        return CommandResult::fail(problem);
+    if (errors.isEmpty() && !s.isEmpty())
+        errors = Signature::check(s.layout, s.images);
+    if (!errors.isEmpty())
+        return {1, {{"status", "refused"}, {"reason", "This signature can't be shown: " + signatureProblem(errors) + '.'}, {"errors", signatureErrors(errors)}}, {}};
+
+    QJsonObject o;
+    QString text = plainBody(a["text"].toString());
+    if (const QString id = str(a, "draft"); !id.isEmpty()) {
+        c.writer.vault().refresh();
+        for (const Draft &d : readDrafts(c.writer.folder())) {
+            if (d.id == id) {
+                o["draft"] = draftJson(c.writer.vault(), d);
+                text = d.text;
+            }
+        }
+        if (o.isEmpty())
+            return CommandResult::fail("there is no draft \"" + id + "\" in the outbox");
+    }
+    o["html"] = mailHtml(text, s, a["embed_images"].toBool() ? embedded : fromMail);
+    o["plain"] = mailText(text, s);
+    o["links"] = signatureLinks(s);
+    o["warnings"] = signatureErrors(s.warnings());
+    o["version"] = s.version();
+    if (!a["signature"].isObject()) {
+        const QJsonObject saved = signatureJson(c.writer.folder(), c.writer.journal(), false);
+        o["changed_by"] = saved["changed_by"];
+        o["changed"] = saved["changed"];
+    }
+    return {0, o, {}};
 }
 
 QJsonObject dueJson(const Owed &o) {
@@ -309,12 +363,34 @@ const QHash<QString, Handler> &table() {
         // run on the owner's computer. Neither sends anything, and both refuse
         // an agent; there is no command that sends.
         {"mail-started", [](const QJsonObject &a, Context &c) {
-             return fromResult(c.writer.startMail(str(a, "draft"), str(a, "version"), str(a, "message_id"), c.actor));
+             return fromResult(c.writer.startMail(str(a, "draft"), str(a, "version"), str(a, "signature"), str(a, "message_id"), c.actor));
          }},
         {"mail-ended", [](const QJsonObject &a, Context &c) {
              return fromResult(c.writer.endMail(str(a, "draft"), str(a, "message_id"), str(a, "outcome"), str(a, "reason"),
                                                 a["settle"].toBool(), c.actor, c.today));
          }},
+        // The signature under every mail. `known` is the version the caller
+        // has already, so the pictures only travel when something changed.
+        {"signature", [](const QJsonObject &a, Context &c) {
+             QJsonObject o = signatureJson(c.writer.folder(), c.writer.journal(), a["images"].toBool());
+             if (a["images"].toBool() && !str(a, "known").isEmpty() && o["version"] == a["known"])
+                 o = signatureJson(c.writer.folder(), c.writer.journal(), false);
+             return CommandResult{0, o, {}};
+         }},
+        {"signature-schema", [](const QJsonObject &, Context &) { return CommandResult{0, signatureSchema(), {}}; }},
+        {"preview-signature", previewSignature},
+        {"set-signature", [](const QJsonObject &a, Context &c) {
+             if (!a["signature"].isObject())
+                 return CommandResult::fail("signature is an object with details or rows; reset-signature takes it away");
+             return fromResult(c.writer.setSignature(a["signature"].toObject(), sourceFrom(a["source"].toObject()), c.actor));
+         }},
+        {"add-signature-image", [](const QJsonObject &a, Context &c) {
+             return fromResult(c.writer.addSignatureImage(str(a, "id"), QByteArray::fromBase64(a["data"].toString().toLatin1()), sourceFrom(a["source"].toObject()), c.actor));
+         }},
+        {"remove-signature-image", [](const QJsonObject &a, Context &c) {
+             return fromResult(c.writer.removeSignatureImage(str(a, "id"), sourceFrom(a["source"].toObject()), c.actor));
+         }},
+        {"reset-signature", [](const QJsonObject &a, Context &c) { return fromResult(c.writer.resetSignature(sourceFrom(a["source"].toObject()), c.actor)); }},
         {"record", [](const QJsonObject &a, Context &c) { return fromResult(c.writer.record(a, c.actor, c.today)); }},
         {"log", [](const QJsonObject &a, Context &c) {
              QJsonObject payload{{"who", str(a, "person")}};
@@ -431,7 +507,8 @@ QStringList commandNames() {
 }
 
 bool isWrite(const QString &name) {
-    static const QSet<QString> reads{"due", "quiet", "who", "show", "search", "people", "today", "changes", "outreach", "outbox"};
+    static const QSet<QString> reads{"due", "quiet", "who", "show", "search", "people", "today", "changes", "outreach", "outbox",
+                                     "signature", "signature-schema", "preview-signature"};
     return !reads.contains(name);
 }
 

@@ -1,0 +1,366 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/falkoro/kin/blob/master/src/signature.schema.json",
+  "title": "Kin e-mail signature",
+  "description": "Give details, and Kin lays them out, or rows for a layout of your own. There is no HTML in it.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "font": {
+      "enum": [
+        "sans",
+        "serif"
+      ],
+      "description": "The reader's own system font."
+    },
+    "direction": {
+      "enum": [
+        "auto",
+        "ltr",
+        "rtl"
+      ],
+      "description": "auto looks at the text."
+    },
+    "details": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 100,
+          "minLength": 1,
+          "description": "The only one that is needed."
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "What they do."
+        },
+        "organisation": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Where."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "As people write it; +31 20 123 4567 becomes a link."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "One plain address."
+        },
+        "website": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "www.example.com or https://…"
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "One line."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "One small line at the end: a registration number, a disclaimer."
+        },
+        "accent": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "A short line of this colour under the name."
+        },
+        "image": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+          "description": "The id of a picture that was added. A square one stands beside the text, a wide one below it."
+        }
+      },
+      "description": "A name and some details, laid out by Kin."
+    },
+    "rows": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "columns"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "blocks"
+              ],
+              "properties": {
+                "blocks": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 12,
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "title": "Text",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "text"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "text"
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300,
+                            "description": "One line."
+                          },
+                          "size": {
+                            "type": "integer",
+                            "minimum": 10,
+                            "maximum": 24,
+                            "description": "Pixels; 14 without it."
+                          },
+                          "weight": {
+                            "enum": [
+                              "normal",
+                              "semibold",
+                              "bold"
+                            ]
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^(#[0-9A-Fa-f]{6}|muted)$",
+                            "description": "Like #1f6f5c, or muted for a grey. Leave it out for main text: it then suits a dark mail program by itself. Kin makes a lighter version of any colour for those."
+                          },
+                          "space": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 40,
+                            "description": "Pixels of space above it; 0 without it."
+                          },
+                          "inline": {
+                            "type": "boolean",
+                            "description": "true: on the same line as the text or link before it, after a space."
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "title": "Link",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "text",
+                          "href"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "link"
+                          },
+                          "text": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 300,
+                            "description": "One line. A text that names an address must name the one in href."
+                          },
+                          "size": {
+                            "type": "integer",
+                            "minimum": 10,
+                            "maximum": 24,
+                            "description": "Pixels; 14 without it."
+                          },
+                          "weight": {
+                            "enum": [
+                              "normal",
+                              "semibold",
+                              "bold"
+                            ]
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^(#[0-9A-Fa-f]{6}|muted)$",
+                            "description": "Like #1f6f5c, or muted for a grey. Leave it out for main text: it then suits a dark mail program by itself. Kin makes a lighter version of any colour for those."
+                          },
+                          "space": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 40,
+                            "description": "Pixels of space above it; 0 without it."
+                          },
+                          "inline": {
+                            "type": "boolean",
+                            "description": "true: on the same line as the text or link before it, after a space."
+                          },
+                          "href": {
+                            "type": "string",
+                            "maxLength": 500,
+                            "pattern": "^(https://|mailto:|tel:)",
+                            "description": "https://…, mailto: and one address, or tel: and digits."
+                          },
+                          "underline": {
+                            "type": "boolean",
+                            "description": "Without it, a link is underlined unless its text is the address itself."
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "title": "Image",
+                        "additionalProperties": false,
+                        "required": [
+                          "type",
+                          "image",
+                          "alt"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "image"
+                          },
+                          "image": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+                            "description": "The id of a picture that was added."
+                          },
+                          "alt": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "description": "What it shows, for whoever doesn't see it; empty when it only decorates."
+                          },
+                          "width": {
+                            "type": "integer",
+                            "minimum": 8,
+                            "maximum": 320,
+                            "description": "Pixels; the height follows. Its own width, at most 160, without it."
+                          },
+                          "radius": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 160,
+                            "description": "Rounded corners, in pixels; half the width makes a square picture a circle. Outlook on Windows shows them square."
+                          },
+                          "background": {
+                            "type": "string",
+                            "pattern": "^#[0-9A-Fa-f]{6}$",
+                            "description": "Behind a picture with transparent parts. White keeps a dark logo readable in a dark mail program."
+                          },
+                          "href": {
+                            "type": "string",
+                            "maxLength": 500,
+                            "pattern": "^(https://|mailto:|tel:)",
+                            "description": "Where a click on it goes."
+                          },
+                          "space": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 40,
+                            "description": "Pixels of space above it; 0 without it."
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "title": "Divider",
+                        "additionalProperties": false,
+                        "required": [
+                          "type"
+                        ],
+                        "properties": {
+                          "type": {
+                            "const": "divider"
+                          },
+                          "width": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 320,
+                            "description": "Pixels; 28 without it."
+                          },
+                          "thickness": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 4
+                          },
+                          "color": {
+                            "type": "string",
+                            "pattern": "^(#[0-9A-Fa-f]{6}|muted)$"
+                          },
+                          "space": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 40,
+                            "description": "Pixels of space above it; 0 without it."
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "description": "From top to bottom."
+                },
+                "width": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 320,
+                  "description": "Pixels; as wide as what is in it without this."
+                },
+                "gap": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 40,
+                  "description": "Pixels between this column and the one before it; 16 without it."
+                },
+                "align": {
+                  "enum": [
+                    "start",
+                    "center",
+                    "end"
+                  ],
+                  "description": "start is left, or right in a right-to-left signature."
+                },
+                "valign": {
+                  "enum": [
+                    "top",
+                    "middle",
+                    "bottom"
+                  ]
+                }
+              }
+            },
+            "description": "Side by side; together at most 320 pixels wide, so that they fit a phone."
+          },
+          "space": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 40,
+            "description": "Pixels of space above it; 0 without it."
+          }
+        }
+      },
+      "description": "A layout of your own, from top to bottom."
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "details"
+      ]
+    },
+    {
+      "required": [
+        "rows"
+      ]
+    }
+  ]
+}

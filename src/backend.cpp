@@ -4,8 +4,13 @@
 #include <QFileInfo>
 #include <QEventLoopLocker>
 #include <QGuiApplication>
+#include <QBuffer>
 #include <QClipboard>
+#include <QImage>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QPainter>
+#include <QPainterPath>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -71,10 +76,50 @@ QVariantMap item(const QJsonObject &change, int index, const QJsonObject &edit, 
             i[side] = d.to + '\n' + d.subject + "\n\n" + d.text;
             i["text"] = d.subject;
         }
+    } else if (kind == "signature") {
+        // How it reads, or where that is the same, the part of the file that isn't.
+        QStringList sides[2];
+        int same = 0;
+        for (int n = 0; n < 2; ++n) {
+            const QJsonObject file = QJsonDocument::fromJson(edit[n ? "after" : "before"].toString().toUtf8()).object();
+            QJsonObject layout = file;
+            layout.remove("images");
+            sides[n] = QString::fromUtf8(QJsonDocument(file).toJson()).split('\n');
+            i[n ? "after" : "before"] = file.isEmpty() ? QString() : Signature{layout, {}}.plain();
+        }
+        if (i["before"] == i["after"]) {
+            while (same < sides[0].size() && same < sides[1].size() && sides[0][same] == sides[1][same])
+                ++same;
+            i["before"] = sides[0].mid(std::max(0, same - 2)).join('\n');
+            i["after"] = sides[1].mid(std::max(0, same - 2)).join('\n');
+        }
+        i["text"] = change["echo"].toString().section("Signature: ", -1);
     } else {
         i["text"] = after.isEmpty() ? before : after;
     }
     return i;
+}
+
+// A picture as Qt's rich text can show it: decoded here, because that text
+// hangs on one it can't read, and with its corners rounded, because it doesn't
+// do that. Twice the size, for a sharp screen.
+QString onScreen(const SignatureImage &image, QSize shown, int radius) {
+    QImage from = QImage::fromData(image.picture.data);
+    if (from.isNull())
+        return {};
+    from = from.scaled(shown * 2, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    QImage to(from.size(), QImage::Format_ARGB32_Premultiplied);
+    to.fill(Qt::transparent);
+    QPainter painter(&to);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QPainterPath corners;
+    corners.addRoundedRect(QRectF(to.rect()), radius * 2, radius * 2);
+    painter.setClipPath(corners);
+    painter.drawImage(0, 0, from);
+    painter.end();
+    QByteArray png;
+    QBuffer buffer(&png);
+    return buffer.open(QIODevice::WriteOnly) && to.save(&buffer, "PNG") ? "data:image/png;base64," + QString::fromLatin1(png.toBase64()) : QString();
 }
 
 // What caused a change: its sentence, else the mail or note it came from.
@@ -232,9 +277,9 @@ void Backend::run(const QString &name, const QJsonObject &args, std::function<vo
 void Backend::act(std::function<CommandResult()> action, std::function<void(const CommandResult &)> after) {
     // The app stays up, windowless, until a write it was given has finished.
     auto lock = std::make_shared<QEventLoopLocker>();
-    const QString open = m_openId;
+    const QString open = m_openId, known = m_signature["version"].toString();
     ++m_busy;
-    m_pool.start([this, action, after, open, lock] {
+    m_pool.start([this, action, after, open, known, lock] {
         Snapshot s;
         if (action)
             s.action = action();
@@ -244,6 +289,7 @@ void Backend::act(std::function<CommandResult()> action, std::function<void(cons
             s.changes = m_dispatch->call("changes", {{"limit", 1000}});
             s.outreach = m_dispatch->call("outreach", {});
             s.outbox = m_dispatch->call("outbox", {});
+            s.signature = m_dispatch->call("signature", {{"images", true}, {"known", known}});
             if (!open.isEmpty())
                 s.show = m_dispatch->call("show", {{"person", open}});
         }
@@ -276,6 +322,7 @@ void Backend::apply(const Snapshot &s) {
         m_problem = m_online ? error : QString();
         m_owed.clear(), m_quiet.clear(), m_review.clear(), m_people.clear(), m_kinds.clear(), m_changes.clear(), m_found.clear();
         m_person.clear(), m_counts.clear(), m_outreach.clear(), m_drafts.clear();
+        m_signature = {};
         m_changeCount = 0;
         m_clearDeck = false;
         emit changed();
@@ -299,6 +346,11 @@ void Backend::apply(const Snapshot &s) {
 
     m_outreach = s.outreach.json["outreach"].toArray().toVariantList();
     m_drafts = s.outbox.json["drafts"].toArray().toVariantList();
+    // The same version comes without its pictures, which are here already.
+    QJsonObject signature = s.signature.error.isEmpty() ? s.signature.json : QJsonObject{{"problem", s.signature.error}};
+    if (const QString version = signature["version"].toString(); !version.isEmpty() && version == m_signature["version"].toString())
+        signature["images"] = m_signature["images"];
+    m_signature = signature;
 
     const QJsonObject t = s.today.json;
     m_owed = t["owed"].toArray().toVariantList();
@@ -751,14 +803,41 @@ void Backend::dropDraft(const QString &draft) {
     run("drop-draft", {{"draft", draft}}, [this](const CommandResult &r) { mine(r); });
 }
 
-void Backend::sendDraft(const QVariantMap &draft) {
+QVariantMap Backend::mailLooks(const QString &text, const QVariantMap &signature) const {
+    QString problem;
+    const Signature s = Signature::fromJson(QJsonObject::fromVariantMap(signature), &problem);
+    const QString html = mailHtml(text, s, [&](const SignatureImage &image, QSize shown, int radius) {
+        const QString source = onScreen(image, shown, radius);
+        if (source.isEmpty())
+            problem = "the picture \"" + image.id + "\" in your signature can't be read; replace it with kin signature image " + image.id + " <file>";
+        return source;
+    });
+    QVariantList links;
+    for (const SignatureLink &l : s.links()) {
+        if (!l.named)
+            links << QVariantMap{{"text", l.text}, {"target", l.target}};
+    }
+    return {{"html", problem.isEmpty() ? html : mailHtml(text, {}, embedded)}, {"text", mailText(text, s)}, {"links", links}, {"problem", problem}, {"signed", !s.isEmpty()}};
+}
+
+void Backend::openMail(const QString &text, const QVariantMap &signature) {
+    QString problem;
+    const Signature s = Signature::fromJson(QJsonObject::fromVariantMap(signature), &problem);
+    const QString path = problem.isEmpty() ? writePreview("mail", mailHtml(text, s, embedded), &problem) : QString();
+    if (!path.isEmpty())
+        return open(m_browser, {path});
+    m_notice = problem;
+    emit changed();
+}
+
+void Backend::sendDraft(const QVariantMap &draft, const QVariantMap &signature) {
     if (const QString why = cantSend(); !why.isEmpty()) {
         m_notice = why;
         emit changed();
         return;
     }
     m_notice = draft["quoted"].toMap()["subject"].toString() + ": " + tr("being sent");
-    act([this, draft] { return sendMail(*m_dispatch, QJsonObject::fromVariantMap(draft)); }, [this](const CommandResult &r) {
+    act([this, draft, signature] { return sendMail(*m_dispatch, QJsonObject::fromVariantMap(draft), QJsonObject::fromVariantMap(signature)); }, [this](const CommandResult &r) {
         m_notice = r.error.isEmpty() ? r.json["reason"].toString() : r.error;
         // Ctrl+Z after it says that a mail can't be unsent.
         if (r.code == 0 && !r.json["change"].toString().isEmpty())

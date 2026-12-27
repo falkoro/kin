@@ -1,5 +1,7 @@
 <RCC>
     <qresource prefix="/kin">
         <file alias="skill.md">skill.md</file>
+        <file alias="signature.schema.json">signature.schema.json</file>
+        <file alias="mailcard.html">mailcard.html</file>
     </qresource>
 </RCC>
