@@ -524,7 +524,7 @@ private slots:
         QTRY_VERIFY(board.file("people/sanne-bakker.md").contains("coffee [via:: typed"));
         // The entry with no text is still read back as a coffee.
         QTRY_COMPARE(board.backend->changes()[0].toMap()["items"].toList()[0].toMap()["type"].toString(), QString("coffee"));
-        QVERIFY(board.backend->canUndo());
+        QTRY_VERIFY(board.backend->canUndo());
     }
 
     void privateFactsOnlyInTheWindow() {
