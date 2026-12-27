@@ -910,11 +910,16 @@ class OutboundCase:
         self.signed()
         draft = self.draft(text="Hi Sanne,\n\nSee https://mail.example/40.\n\nNoor")
         self.env["XDG_RUNTIME_DIR"] = str(self.home)
-        seen = pathlib.Path(self.kin("preview", draft).stdout.strip())
+        path, *besides = self.kin("preview", draft).stdout.splitlines()
+        seen = pathlib.Path(path)
+        # What the page doesn't say by itself.
+        words = ['"Our shop" links to https://shop.example/?a=1&b=2', 'Without pictures, "me" reads: "Noor"', 'Without pictures, "logo" reads: "Example Studio"']
+        self.assertEqual(besides, words)
+        self.assertEqual(self.kin("signature", "preview").stdout.splitlines()[1:], words)
         self.assertEqual((seen.stat().st_mode & 0o777, seen.parent.stat().st_mode & 0o777), (0o600, 0o700))
         t = Terminal(["send", draft], self.env)
         shown = t.until(self.ASK)
-        for part in ("  | -- \n", "  | Noor <Exämple>\n", "  | Our shop: https://shop.example/?a=1&b=2\n", "Your signature was last changed by cli", "2 pictures you can't see here: logo, me", "kin preview " + draft):
+        for part in ("  | -- \n", "  | Noor <Exämple>\n", "  | Our shop: https://shop.example/?a=1&b=2\n", "Your signature was last changed by cli", "2 pictures you can't see here, nor whether one is damaged: logo, me", *words[1:], "kin preview " + draft):
             self.assertIn(part, shown)
         t.type("send")
         self.assertEqual(t.end()[0], 0)
@@ -933,7 +938,7 @@ class OutboundCase:
         self.assertEqual(read.links, ["https://mail.example/40", "https://shop.example/?a=1&b=2"])
         self.assertIn("Noor <Exämple>", read.text)
         self.assertEqual({"cid:" + p["Content-ID"].strip("<>") for p in (logo, me)}, set(read.images))
-        for part, name in ((logo, "logo.png"), (me, "me.jpg")):
+        for part, name in ((logo, "picture-1.png"), (me, "picture-2.jpg")):   # not their ids, which no view shows
             self.assertEqual((part.get_content_disposition(), part.get_filename()), ("inline", name))
             self.assertNotIn(b"a private note", part.get_content())
         # What was looked at in the browser is what went, but for where the pictures are.
@@ -941,6 +946,29 @@ class OutboundCase:
         for part in (logo, me):
             looked = looked.replace(f"data:{part.get_content_type()};base64," + base64.b64encode(part.get_content()).decode(), "cid:" + part["Content-ID"].strip("<>"))
         self.assertEqual(looked.rstrip("\n"), source.rstrip("\n"))
+
+    def test_look_alike_address_is_pointed_out(self):
+        draft = self.draft(text="Pay at https://аррӏе.example/now")   # Cyrillic
+        t = Terminal(["send", draft], self.env)
+        self.assertRegex(t.until(self.ASK), r'"https://аррӏе\.example/now" links to https://xn--[a-z0-9-]+\.example/now\n')
+        t.type("no")
+        t.end()
+
+    def test_old_signatures_go_by_hand(self):
+        """Kin keeps what a signature said; the guide's way to be rid of it works."""
+        self.signed()
+        self.ok("signature", "set", "--name", "Old Name")
+        self.ok("signature", "reset")
+        def left():
+            return [p.name for p in self.folder.rglob("*") if p.is_file() and (b"Old Name" in p.read_bytes() or p.parent.name == "signature")]
+        self.assertEqual(len(left()), 4)
+        guide = (pathlib.Path(__file__).resolve().parent.parent / "docs/signature.md").read_text()
+        said, = re.findall(r"```sh\n(cd ~/Kin\n.*?)```", guide, re.S)
+        subprocess.run(["sh", "-ec", said.replace("~/Kin", str(self.folder))], check=True, stdout=subprocess.DEVNULL)
+        self.assertEqual(left(), [])
+        self.assertEqual(self.ok("lint")["problems"] if not self.remote else [], [])
+        self.ok("signature", "set", "--name", "New Name")
+        self.ok("undo")
 
     def test_signature_changed_while_you_look(self):
         self.signed()

@@ -96,26 +96,40 @@ QJsonObject draftJson(const Vault &vault, const Draft &d) {
 // The mail or the signature as it would go, from the function that builds the
 // message. `signature` and `images` are ones nobody saved yet.
 CommandResult previewSignature(const QJsonObject &a, Context &c) {
-    QString problem;
-    Signature s = Signature::read(c.writer.folder(), &problem);
+    // The same answer as saving it would give, so what is refused there is refused here.
+    const bool given = a.contains("signature");
     const QJsonObject added = a["images"].toObject();
+    if (given && !a["signature"].isObject())
+        return CommandResult::fail("signature is an object with details or rows; leave it out for the saved one");
+    if (a.contains("images") && !a["images"].isObject())
+        return CommandResult::fail("images is an object of id to base64");
+    StoredSignature now = storedSignature(c.writer.folder());
+    Signature &s = now.signature;
     QVector<SignatureError> errors;
     for (const QString &id : added.keys()) {
         QString wrong;
         const Picture picture = readPicture(QByteArray::fromBase64(added[id].toString().toLatin1()), &wrong);
         s.images.removeIf([&](const SignatureImage &i) { return i.id == id; });
+        now.lost.removeAll(id);
+        if (const QString named = imageIdProblem(id); !named.isEmpty())
+            wrong = named;
         if (wrong.isEmpty())
             s.images << SignatureImage{id, picture};
         else
             errors << SignatureError{"images." + id, wrong};
     }
-    if (a["signature"].isObject()) {
-        problem.clear();
+    QString problem;
+    if (given)
         s.layout = a["signature"].toObject();
-    }
+    else if (added.isEmpty())
+        s = Signature::read(c.writer.folder(), &problem);
+    else if (!now.readable || !now.lost.isEmpty())
+        problem = "your signature (" + signaturePath() + ") can't be used: " + now.problem;
     if (!problem.isEmpty())
         return CommandResult::fail(problem);
-    if (errors.isEmpty() && !s.isEmpty())
+    if (const QString large = imagesProblem(s.images); errors.isEmpty() && !large.isEmpty())
+        errors << SignatureError{"images", large};
+    if (errors.isEmpty() && (given || !s.isEmpty()))
         errors = Signature::check(s.layout, s.images);
     if (!errors.isEmpty())
         return {1, {{"status", "refused"}, {"reason", "This signature can't be shown: " + signatureProblem(errors) + '.'}, {"errors", signatureErrors(errors)}}, {}};
@@ -135,10 +149,11 @@ CommandResult previewSignature(const QJsonObject &a, Context &c) {
     }
     o["html"] = mailHtml(text, s, a["embed_images"].toBool() ? embedded : fromMail);
     o["plain"] = mailText(text, s);
-    o["links"] = signatureLinks(s);
+    o["links"] = mailLinks(text, s);
+    o["alts"] = signatureAlts(s);
     o["warnings"] = signatureErrors(s.warnings());
     o["version"] = s.version();
-    if (!a["signature"].isObject()) {
+    if (!given) {
         const QJsonObject saved = signatureJson(c.writer.folder(), c.writer.journal(), false);
         o["changed_by"] = saved["changed_by"];
         o["changed"] = saved["changed"];

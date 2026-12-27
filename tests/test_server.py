@@ -257,6 +257,14 @@ class CardTests(Served):
         self.assertIn("Shorter", call("change_draft", draft=id, text="Shorter")["_meta"]["kin/card"]["plain"])
         self.assertEqual(call("show_draft", draft=id)["_meta"]["kin/card"]["draft"]["id"], id)
         self.assertTrue(call("show_draft", draft="d-none")["isError"])
+        self.assertEqual(card["alts"], [{"image": "logo", "text": "Noor"}])
+        path = self.folder / "signature.json"
+        whole = path.read_text()
+        path.write_text("{")   # the draft is written all the same, and the card says why it is empty
+        broken = call("write_draft", who="Sanne", subject="s", text="t")
+        self.assertFalse(broken["isError"])
+        self.assertIn("signature.json", broken["_meta"]["kin/card"]["reason"])
+        path.write_text(whole)
         tried = call("preview_signature", signature={"details": {"name": "Someone"}})["_meta"]["kin/card"]
         self.assertNotIn("changed", tried)
         self.assertNotIn("draft", tried)

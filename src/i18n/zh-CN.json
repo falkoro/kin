@@ -290,6 +290,7 @@
   "Where does %1 stand?": "%1进展如何？",
   "Which %1? Nothing is written until you choose.": "哪个%1？在你选择之前不会写入任何内容。",
   "Who?": "谁？",
+  "Without pictures, “%1” reads: “%2”": "去掉图片后，“%1”显示为：“%2”",
   "You looked up to here, %1": "你已查看到此处，%1",
   "Your signature comes under it by itself:": "你的签名会自动显示在下方：",
   "Yours, in %1": "你的，在%1中",

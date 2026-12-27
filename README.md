@@ -639,9 +639,12 @@ app no more mailboxes than you send from.
    to one address that person has in Kin.
 2. Press `b` for Outreach, → for the outbox, and Shift+S on a draft. Kin shows
    the sender, the recipient, the subject and the mail as its receiver gets it,
-   with your signature, its pictures and where each link goes.
+   with your signature and its pictures. Under it are the things a picture or a
+   link doesn't say itself: where each link goes, and the words that stand in for
+   a picture.
 3. Ctrl+Enter sends exactly that. In a terminal, `kin send <draft>` shows the
-   plain version and waits until you type `send`.
+   plain version and those same things, and waits until you type `send`. It can't
+   show a picture, nor whether one is damaged; `kin preview <draft>` shows them.
 
 After that the draft is gone from the outbox, the Timeline has a "mail out" line
 with the subject and the mail's Message-ID, someone "to contact" is "contacted",

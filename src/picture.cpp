@@ -30,16 +30,17 @@ quint32 crc32(const QByteArray &bytes) {
     return c ^ 0xFFFFFFFFu;
 }
 
-// The chunks that make up a still picture and its colours; text, dates and a
-// camera's notes are left behind.
+// The chunks that make up a still picture; text, dates and a camera's notes are
+// left behind. So is what says how to read its colours: Kin's window doesn't go
+// by that, a browser does, and a picture must look the same in both.
 QByteArray cleanPng(const QByteArray &in, Picture *p) {
-    static const QSet<QByteArray> keep{"IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "sBIT", "bKGD", "pHYs"};
+    static const QSet<QByteArray> keep{"IHDR", "PLTE", "IDAT", "IEND", "tRNS"};
     QByteArray out = in.left(8);
     bool data = false;
     for (qsizetype at = 8; at + 12 <= in.size();) {
         const qsizetype length = number(in, at, 4), whole = length + 12;
         const QByteArray type = in.mid(at + 4, 4);
-        if (whole > in.size() - at || (at == 8) != (type == "IHDR") || (type == "IHDR" && length != 13)
+        if (whole > in.size() - at || (at == 8) != (type == "IHDR") || (type == "IHDR" && length != 13) || (type == "IEND" && length != 0)
             || number(in, at + 8 + length, 4) != crc32(in.mid(at + 4, 4 + length)))
             return {};
         if (type == "IHDR") {
@@ -80,11 +81,11 @@ int turned(const QByteArray &segment) {
     return 1;
 }
 
-// The same for a JPEG: out go the comments and the application segments, but
-// for what says how to read its size and colours.
+// The same for a JPEG: only the segments a decoder needs, its tables, frame and
+// scans, and of the applications' own what says which kind of colours it has.
 QByteArray cleanJpeg(const QByteArray &in, Picture *p, QString *problem) {
     QByteArray out = in.left(2);
-    bool scanned = false;
+    bool framed = false, scanned = false;
     for (qsizetype at = 2; at + 2 <= in.size();) {
         const uchar marker = uchar(in[at + 1]);
         if (uchar(in[at]) != 0xFF || marker == 0)
@@ -102,8 +103,12 @@ QByteArray cleanJpeg(const QByteArray &in, Picture *p, QString *problem) {
             return {};
         const QByteArray body = in.mid(at + 4, length - 2);
         const bool frame = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
-        if (frame && length >= 7)
+        if (frame) {
+            if (framed || length < 8)   // with two sizes, who knows which one a decoder takes
+                return {};
+            framed = true;
             p->size = QSize(int(number(in, at + 7, 2)), int(number(in, at + 5, 2)));
+        }
         if (const int way = marker == 0xE1 ? turned(body) : 1; way > 1 && way <= 8) {
             *problem = "this photo is stored on its side or mirrored, which mail programs show differently; turn it upright, save it and try again";
             return {};
@@ -112,7 +117,7 @@ QByteArray cleanJpeg(const QByteArray &in, Picture *p, QString *problem) {
             out += QByteArray("\xff\xe0\0\x10", 4) + body.left(12) + QByteArray(2, 0);   // without its thumbnail
         else if (marker == 0xEE && body.startsWith("Adobe") && body.size() >= 12)
             out += QByteArray("\xff\xee\0\x0e", 4) + body.left(12);
-        else if ((marker == 0xE2 && body.startsWith("ICC_PROFILE")) || !(marker == 0xFE || (marker >= 0xE0 && marker <= 0xEF)))
+        else if (frame || marker == 0xC4 || marker == 0xCC || marker == 0xDA || marker == 0xDB || marker == 0xDD)
             out += in.mid(at, 2 + length);
         at += 2 + length;
         if (marker != 0xDA)
@@ -150,6 +155,9 @@ QByteArray cleanGif(const QByteArray &in, Picture *p) {
         if (!extension) {
             if (at + 11 > in.size())
                 return {};
+            const auto side = [&](qsizetype i) { return uchar(in[at + i]) | uchar(in[at + i + 1]) << 8; };
+            if (side(1) + side(5) > p->size.width() || side(3) + side(7) > p->size.height())
+                return {};   // larger than it says it is
             blocks = at + 11 + colours(uchar(in[at + 9]));
         }
         const qsizetype next = past(blocks);

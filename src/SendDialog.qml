@@ -29,6 +29,10 @@ Popup {
         flick.contentY = 0;
         open();
     }
+    // Both at once, so a "%2" in the text stays what it is.
+    function filled(words, first, second) {
+        return words.split(/(%[12])/).map(p => p === "%1" ? first : p === "%2" ? second : p).join("");
+    }
     function scroll(by) {
         flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), flick.contentY + by));
     }
@@ -148,7 +152,8 @@ Popup {
                 width: flick.width - 14
                 html: dialog.looks.html
             }
-            // Where each link goes whose words don't say so; the plain version has them in place.
+            // Where each link goes whose words don't say so, and the words that
+            // stand in for a picture: what the mail itself doesn't show.
             Label {
                 id: targets
                 objectName: "sendLinks"
@@ -158,8 +163,8 @@ Popup {
                 horizontalAlignment: Text.AlignLeft
                 width: flick.width - 14
                 textFormat: Text.PlainText
-                // Both at once, so a "%2" in the text stays what it is.
-                text: (dialog.looks.links || []).map(l => l.text ? qsTr("“%1” links to %2").split(/(%[12])/).map(p => p === "%1" ? l.text : p === "%2" ? Words.ltr(l.target) : p).join("") : qsTr("The picture links to %1").arg(Words.ltr(l.target))).join("\n")
+                text: (dialog.looks.links || []).map(l => l.text ? dialog.filled(qsTr("“%1” links to %2"), l.text, Words.ltr(l.target)) : qsTr("The picture links to %1").arg(Words.ltr(l.target)))
+                      .concat((dialog.looks.alts || []).map(a => dialog.filled(qsTr("Without pictures, “%1” reads: “%2”"), a.image, a.text))).join("\n")
                 color: theme.text
                 font.pixelSize: theme.textSize + 1
                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere

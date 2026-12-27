@@ -1279,13 +1279,14 @@ private slots:
         const auto signs = [&](const QString &name) {
             return agent.call("set-signature", {{"signature", QJsonObject{{"rows", QJsonArray{QJsonObject{{"columns", QJsonArray{QJsonObject{{"blocks", QJsonArray{
                 QJsonObject{{"type", "text"}, {"text", name}}, QJsonObject{{"type", "link"}, {"text", "Our %2 shop"}, {"href", "https://shop.example"}},
-                QJsonObject{{"type", "image"}, {"image", "logo"}, {"alt", "Example Studio"}, {"radius", 6}}}}}}}}}}}}}).json["status"].toString();
+                QJsonObject{{"type", "image"}, {"image", "logo"}, {"alt", "Example %1 Studio"}, {"radius", 6}}}}}}}}}}}}}).json["status"].toString();
         };
         QFile logo(KIN_FIXTURES "/signature/logo.png");
         QVERIFY(logo.open(QIODevice::ReadOnly));
         QCOMPARE(agent.call("add-signature-image", {{"id", "logo"}, {"data", QString::fromLatin1(logo.readAll().toBase64())}}).json["status"].toString(), QString("applied"));
         QCOMPARE(signs("Robin Example"), QString("applied"));
-        QVERIFY(!o.board.draftTo("Sanne Bakker", "Your quote", "Hi <b>Sanne</b>").isEmpty());
+        const QString text = QString::fromUtf8("Hi <b>Sanne</b> https://аррӏе.example");   // Cyrillic
+        QVERIFY(!o.board.draftTo("Sanne Bakker", "Your quote", text).isEmpty());
 
         // The composer has it under the text.
         QTRY_VERIFY(!o.board.backend->signature()["version"].toString().isEmpty());
@@ -1309,10 +1310,12 @@ private slots:
         QVERIFY(html.contains("Hi &lt;b&gt;Sanne&lt;/b&gt;") && html.contains("Robin Example") && html.contains("<img src=\"data:image/png;base64,"));
         QVERIFY(part("sendLinks")->property("text").toString().contains("“Our %2 shop” links to "));
         QVERIFY(part("sendLinks")->property("text").toString().contains("https://shop.example"));
+        QVERIFY(part("sendLinks")->property("text").toString().contains("Without pictures, “logo” reads: “Example %1 Studio”"));
+        QVERIFY(part("sendLinks")->property("text").toString().contains(QString::fromUtf8("“https://аррӏе.example” links to ")) && part("sendLinks")->property("text").toString().contains("https://xn--"));
         QVERIFY2(part("sendSigned")->property("text").toString().contains("Claude"), qPrintable(part("sendSigned")->property("text").toString()));
         o.key('p');
         QTRY_VERIFY(part("sendText")->isVisible() && !part("sendPaper")->isVisible());
-        QCOMPARE(part("sendText")->property("text").toString(), QString("Hi <b>Sanne</b>\n\n-- \nRobin Example\nOur %2 shop: https://shop.example"));
+        QCOMPARE(part("sendText")->property("text").toString(), text + "\n\n-- \nRobin Example\nOur %2 shop: https://shop.example");
         o.key('p');
         QTRY_VERIFY(part("sendPaper")->isVisible());
         o.key('o');
@@ -1346,6 +1349,44 @@ private slots:
         QCOMPARE(newest()["before"].toString(), QString("Robin Example\nOur %2 shop: https://shop.example"));
         QCOMPARE(newest()["after"].toString(), QString("Robin E. Example\nOur %2 shop: https://shop.example"));
         QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    // A server that never sends the pictures along is asked for them again once,
+    // and then with every look, not without a pause.
+    void picturesThatNeverCome() {
+        QTcpServer web;
+        QVERIFY(web.listen(QHostAddress::LocalHost));
+        int asked = 0;
+        connect(&web, &QTcpServer::newConnection, &web, [&] {
+            QTcpSocket *s = web.nextPendingConnection();
+            connect(s, &QTcpSocket::readyRead, s, [&, s] {
+                const QByteArray request = s->property("got").toByteArray() + s->readAll();
+                s->setProperty("got", request);
+                static const QRegularExpression length("\r\ncontent-length: *(\\d+)", QRegularExpression::CaseInsensitiveOption);
+                const qsizetype head = request.indexOf("\r\n\r\n");
+                if (head < 0 || request.size() < head + 4 + length.match(QString::fromLatin1(request)).captured(1).toInt())
+                    return;
+                const bool signature = request.startsWith("POST /api/signature ");
+                asked += signature;
+                const QByteArray body = signature ? R"({"signature": {"details": {"name": "Robin"}}, "images": [{"id": "logo"}], "version": "1"})" : "{}";
+                s->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                s->disconnectFromHost();
+            });
+        });
+        QTemporaryDir dir;
+        ClientSettings settings;
+        settings.server = "http://127.0.0.1:" + QString::number(web.serverPort());
+        Backend backend(Dispatch(settings, "kin_x", {}, dir.path() + "/locks"), dir.path() + "/state", dir.path() + "/private", QDate(2026, 12, 14), KIN_BINARY);
+        backend.refresh();
+        QTRY_VERIFY(asked >= 2);
+        QTest::qWait(500);
+        const int before = asked;
+        QVERIFY2(before <= 4, qPrintable(QString::number(before)));   // a look of its own at the start, ours, and one more
+        QCOMPARE(backend.signature()["version"].toString(), QString());
+        backend.refresh();   // the next look asks again
+        QTRY_VERIFY(asked > before);
+        QTest::qWait(500);
+        QCOMPARE(asked, before + 1);
     }
 
     // Kin's core checks a picture's structure; one that can't be shown can't be sent.

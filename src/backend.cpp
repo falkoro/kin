@@ -349,13 +349,18 @@ void Backend::apply(const Snapshot &s) {
     // The same version comes without its pictures, which are here already.
     QJsonObject signature = s.signature.error.isEmpty() ? s.signature.json : QJsonObject{{"problem", s.signature.error}};
     const QJsonArray pictures = signature["images"].toArray();
+    const bool asked = m_askedAgain;
+    m_askedAgain = false;
     if (!pictures.isEmpty() && !pictures[0].toObject().contains("data")) {
         if (signature["version"] == m_signature["version"]) {
             signature["images"] = m_signature["images"];
         } else {
-            // They aren't here after all: an answer in between failed. Ask for all of it.
+            // They aren't here after all: an answer in between failed. Ask for
+            // all of it, at once the first time and then with the next look.
             signature["version"] = "";
-            QMetaObject::invokeMethod(this, &Backend::refresh, Qt::QueuedConnection);
+            m_askedAgain = true;
+            if (!asked)
+                QMetaObject::invokeMethod(this, &Backend::refresh, Qt::QueuedConnection);
         }
     }
     m_signature = signature;
@@ -821,11 +826,11 @@ QVariantMap Backend::mailLooks(const QString &text, const QVariantMap &signature
         return source;
     });
     QVariantList links;
-    for (const SignatureLink &l : s.links()) {
-        if (!l.named)
-            links << QVariantMap{{"text", l.text}, {"target", l.target}};
+    for (const QJsonValue &l : mailLinks(text, s)) {
+        if (!l["named"].toBool())
+            links << l.toVariant();
     }
-    return {{"html", problem.isEmpty() ? html : mailHtml(text, {}, embedded)}, {"text", mailText(text, s)}, {"links", links}, {"problem", problem}, {"signed", !s.isEmpty()}};
+    return {{"html", problem.isEmpty() ? html : mailHtml(text, {}, embedded)}, {"text", mailText(text, s)}, {"links", links}, {"alts", signatureAlts(s).toVariantList()}, {"problem", problem}, {"signed", !s.isEmpty()}};
 }
 
 void Backend::openMail(const QString &text, const QVariantMap &signature) {

@@ -441,18 +441,31 @@ QString signatureNote(const QJsonObject &answer, const Signature &signature) {
         QStringList ids;
         for (const SignatureImage &i : images)
             ids << i.id;
-        s += QString("It has %1 picture%2 you can't see here: ").arg(ids.size()).arg(ids.size() == 1 ? "" : "s") + ids.join(", ") + ".\n";
+        s += QString("It has %1 picture%2 you can't see here, nor whether %3 damaged: ").arg(ids.size()).arg(ids.size() == 1 ? "" : "s", ids.size() == 1 ? "it is" : "one is") + ids.join(", ") + ".\n";
     }
     return s;
 }
 
+// What a reader may get that neither the page nor the plain text says by itself:
+// where a link goes, and the words that stand in for a picture.
+QString besides(const QJsonArray &links, const QJsonArray &alts) {
+    QString s;
+    for (const QJsonValue &l : links) {
+        if (!l["named"].toBool())
+            s += (l["text"].toString().isEmpty() ? QString("The picture") : '"' + l["text"].toString() + '"') + " links to " + l["target"].toString() + "\n";
+    }
+    for (const QJsonValue &a : alts)
+        s += "Without pictures, \"" + a["image"].toString() + "\" reads: \"" + a["text"].toString() + "\"\n";
+    return s;
+}
+
 // Opens HTML in the browser, and prints where it is for when there is none.
-int openPreview(const QString &name, const QString &html) {
+int openPreview(const QString &name, const QString &html, const QString &note) {
     QString problem;
     const QString path = writePreview(name, html, &problem);
     if (path.isEmpty())
         return fail(problem);
-    out(path + "\n");
+    out(path + "\n" + note);
     if (qEnvironmentVariableIsSet("WAYLAND_DISPLAY") || qEnvironmentVariableIsSet("DISPLAY"))
         QProcess::startDetached("xdg-open", {path});
     return 0;
@@ -470,8 +483,8 @@ int previewCommand(Dispatch &dispatch, const QStringList &args) {
     const Signature signature = Signature::fromJson(own.json, &unusable);
     if (!unusable.isEmpty())
         return fail(unusable);
-    const QJsonObject draft = r.json["drafts"].toArray()[0].toObject();
-    return openPreview("mail", mailHtml(draft["quoted"].toObject()["text"].toString(), signature, embedded));
+    const QString text = r.json["drafts"][0]["quoted"]["text"].toString();
+    return openPreview("mail", mailHtml(text, signature, embedded), besides(mailLinks(text, signature), signatureAlts(signature)));
 }
 
 // kin signature …: the same commands an interface uses, with the picture read
@@ -542,7 +555,7 @@ int signatureCommand(Dispatch &dispatch, QStringList args) {
             return fail(error);
         r = dispatch.call("preview-signature", call);
         if (r.error.isEmpty() && r.code == 0 && !json)
-            return openPreview("signature", r.json["html"].toString());
+            return openPreview("signature", r.json["html"].toString(), besides(r.json["links"].toArray(), r.json["alts"].toArray()));
     } else {
         return fail("kin signature takes set, image <id> <file>, remove-image <id>, preview, reset or schema; see kin --help");
     }
@@ -602,8 +615,9 @@ int sendCommand(Dispatch &dispatch, const QStringList &args) {
         const Signature signature = Signature::fromJson(own.json, &unusable);
         if (!unusable.isEmpty())
             return fail("this can't be sent: " + unusable);
-        out(draftText(draft, dispatch.settings().mailFrom.trimmed(), mailText(draft["quoted"].toObject()["text"].toString(), signature)) + "\n"
-            + signatureNote(own.json, signature) + "It also goes as HTML; kin preview " + draft["id"].toString() + " shows that.\n\n");
+        const QString text = draft["quoted"].toObject()["text"].toString();
+        out(draftText(draft, dispatch.settings().mailFrom.trimmed(), mailText(text, signature)) + "\n"
+            + signatureNote(own.json, signature) + besides(mailLinks(text, {}), signatureAlts(signature)) + "It also goes as HTML; kin preview " + draft["id"].toString() + " shows that.\n\n");
         if (ask("A sent mail can't be unsent. Type send to send it, or anything else to leave it: ") != "send") {
             out("Nothing was sent. The draft is still in the outbox.\n");
             return 1;

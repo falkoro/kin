@@ -25,6 +25,9 @@ QString newMessageId(const QString &from, const QDateTime &at);   // <kin.202612
 // look-alike: only where a picture is loaded from differs (see ImageSource).
 QString mailText(const QString &text, const Signature &signature);
 QString mailHtml(const QString &text, const Signature &signature, const ImageSource &source);
+// Its links as `links` in an answer has them: the signature's, and before them
+// each address in the text with a letter that may only look like another.
+QJsonArray mailLinks(const QString &text, const Signature &signature);
 
 // The message as RFC 5322 has it, with LF line ends, which is what a
 // sendmail-compatible program reads on stdin. Headers are ASCII (RFC 2047 where

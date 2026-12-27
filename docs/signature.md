@@ -46,11 +46,12 @@ The calls:
 | save it | `kin signature set <json\|->` | `set-signature` | `set_signature` |
 | add or replace a picture | `kin signature image <id> <file>` | `add-signature-image` | `add_signature_image` |
 | take a picture away | `kin signature remove-image <id>` | `remove-signature-image` | `remove_signature_image` |
-| take it all away | `kin signature reset` | `reset-signature` | `reset_signature` |
+| take it from your mails | `kin signature reset` | `reset-signature` | `reset_signature` |
 
 `kin signature set` also takes the details as flags: `kin signature set --name
 "Robin Example" --role "Projects"`. Setting replaces the whole layout, so start
-from the one you read. Pictures stay when the layout changes.
+from the one you read. Pictures stay when the layout changes. There is no "only if
+nobody changed it since": the last one set wins, and undo brings the other back.
 
 Over HTTP every call needs a device token (see the README's "HTTP"):
 
@@ -70,8 +71,9 @@ curl -s https://kin.example/api/set-signature \
 | `rows` | the same written out as rows, also when it was set as `details` |
 | `plain` | how it reads in the plain-text version |
 | `links` | each link's `text`, its real `target`, and `named`: whether the text is that address itself |
+| `alts` | each `text` that stands in for a picture, with its `image`: the picture itself doesn't say it, so show it beside a preview |
 | `images` | the pictures: `id`, `type`, `width`, `height`, `bytes`; with `"images": true` in the call also `data`, in base64 |
-| `warnings` | it works, but may not look as meant: a colour that is hard to read, a picture that will be blurred |
+| `warnings` | it works, but may not look as meant: a colour that is hard to read, a picture that will be blurred, white that Kin puts behind a picture with transparent parts |
 | `version` | changes when anything that shows does |
 | `problem` | why the saved one can't be used (a file changed by hand), or `""`. Until it is fixed, no mail goes |
 | `changed_by`, `changed` | who changed it last and when; `""` for a change made outside Kin |
@@ -91,11 +93,13 @@ as `{"rows": …}`. A signature has `details` or `rows`, never both.
 | `draft` | the id of a waiting draft to show above it |
 | `embed_images` | `true` puts the pictures in the HTML as `data:` addresses, so a browser shows them. Without it they are `cid:` names, as in the mail |
 
-It answers `html` (a whole page), `plain`, `links`, `warnings` and `version`, and
-saves nothing. The HTML comes from the function that builds the mail, so show it
+It answers `html` (a whole page), `plain`, `links`, `alts`, `warnings` and
+`version`, and saves nothing. What `set-signature` would refuse it refuses too, for
+the same reasons. With a mail above it, `links` also has each address in that mail
+with a letter that may only look like another. The HTML comes from the function that builds the mail, so show it
 as it is: in an `<iframe sandbox srcdoc="…">` as wide as a phone, 320 to 390
-pixels. It has no scripts. Set `color-scheme: dark` on the frame, or on your
-system, to see the dark version.
+pixels. It has no scripts. Set your system or your browser to dark to see the dark
+version; `color-scheme` on the frame does that in Firefox only.
 
 ## When something is wrong
 
@@ -113,8 +117,12 @@ code 1, HTTP 422, `isError` in MCP) and names each field:
 }
 ```
 
+The schema has the shape only. What a text says or a picture is, Kin checks itself:
+lengths (an emoji counts as two), links that name another place, pictures that
+aren't there, widths that don't fit and colours that can't be read.
+
 In a layout of rows a field reads `rows[0].columns[1].blocks[2].href`. For a
-picture it is `id` or `data`. The messages are English sentences you can show.
+picture it is `id` or `data`, or `images.<id>` in a preview. The messages are English sentences you can show.
 
 ## A layout of your own
 
@@ -175,15 +183,15 @@ the text and a logo underneath:
 | | `weight` | `normal`, `semibold` or `bold` |
 | | `color` | like `#1f6f5c`, or `muted`; leave it out for main text. One that can't be read on white is refused |
 | | `inline` | `true` puts it on the line of the text before it |
-| `link` | `href` | `https://…`, `mailto:` and one address, or `tel:` and digits |
+| `link` | `href` | `https://…`, `mailto:` and one address (none with `?`, `&` or `%`), or `tel:` and digits |
 | | `underline` | without it, only when the text isn't the address itself |
 | `image` | `image` | the id of a picture you added |
 | | `alt` | what it shows, or `""` when it only decorates; it can't be left out |
 | | `width` | pixels, 8 to 320; the height follows |
 | | `radius` | rounded corners; half the width makes a square a circle |
-| | `background` | a colour behind a picture with transparent parts |
+| | `background` | a colour behind a picture with transparent parts; white without it |
 | | `href` | where a click on it goes |
-| `divider` | `width`, `thickness`, `color` | 1 to 320 (28), 1 to 4 (1), and a colour (grey) |
+| `divider` | `width`, `thickness`, `color` | 1 to 320 (28), 1 to 4 (1), and a colour (grey) that isn't white |
 
 A signature for text that reads from right to left needs nothing special:
 
@@ -212,9 +220,11 @@ below the 3,000,000 bytes that `kin-graph` can hand to Microsoft 365.
 
 ## Pictures
 
-PNG, JPEG and GIF. Kin looks at the bytes, not at the file's name, and keeps only
-the picture itself: where a photo was taken, comments and anything after its end
-are left out. Of an animated GIF only the first picture stays, as that is what the
+PNG, JPEG and GIF. Kin looks at the bytes, not at the file's name. A camera's notes
+(where a photo was taken), comments, other programs' data and anything after its
+end are left out. So are colour profiles, since a browser goes by them and Kin's
+window doesn't: export a picture as sRGB. What is left is what draws it. Kin
+doesn't unpack that, so a program made for it could still hide bytes there. Of an animated GIF only the first picture stays, as that is what the
 send dialog shows. A photo that a camera stored on its side is refused, since mail
 programs disagree on which way up it goes; save it upright first. An SVG or a
 picture from the web is refused too.
@@ -223,7 +233,16 @@ An id is 1 to 32 lower case letters, digits and dashes. Adding a picture under a
 id that exists replaces it, wherever it shows. A picture that shows can't be
 removed; set the layout without it first. Only pictures that show travel with a
 mail, inside it (by Content-ID), so nothing is loaded from the web and nobody
-learns that a mail was opened.
+learns that a mail was opened. They travel as `picture-1.png`, `picture-2.jpg`,
+not under their ids.
+
+Kin's window tries each picture before it sends, and refuses a damaged one. `kin
+send` can't show pictures, nor whether one is damaged, and says so; look with
+`kin preview` first.
+
+A picture with transparent parts always gets a colour behind it, white if you name
+none. White letters on a transparent ground would otherwise be invisible to you and
+readable in a dark mail program.
 
 ## Links
 
@@ -234,6 +253,10 @@ and the plain-text version then show where it goes. So they do for an address wi
 letters that may only look like others, in the form that gives them away
 (`https://xn--…`), and for a phone number without its country. There is no `http://`, no
 address with a name or password in it, and no hidden character anywhere.
+
+In `details` a phone number or an address that can't be a sure link stays text: an
+Italian number with `(0)`, since that 0 is sometimes dialled and sometimes not, or
+an e-mail address with `&` in it.
 
 ## How it looks in mail programs
 
@@ -255,7 +278,7 @@ For an MCP client that shows [MCP Apps](https://modelcontextprotocol.io/extensio
 such as Grok Bot, Kin's server at `/mcp` adds a card to `write_draft`,
 `change_draft` and `preview_signature`, and a tool `show_draft` for one waiting
 draft. It shows who the mail goes to, its subject, the mail with its signature,
-where its links go, who wrote it, and "Waiting in your outbox. Send it in Kin."
+where its links go, what stands in for its pictures, who wrote it, and "Waiting in your outbox. Send it in Kin."
 
 **The card is read-only, and stays that way.** It has no button and calls no tool.
 A click in a card reaches Kin as a tool call from the client, and Kin can't tell
@@ -286,3 +309,23 @@ your click from an agent's. So sending is only in Kin, where it can.
 `Kin/signature/` the pictures, each named after its contents. Up to 20 older ones
 stay there so a change can be undone. A folder without them has no signature, and
 needs nothing.
+
+Kin must be this version on every computer you send from. With a signature on the
+server, an older `kin send` says each time that it changed, and sends nothing.
+
+**What a signature said before stays on disk,** also after a reset: its text in the
+journal (`Kin/.kin/changes-*.jsonl`) and its pictures in `Kin/signature/`. `kin
+forget` leaves both, even when the signature named that person. To remove them,
+close Kin on every computer (stop the server if you have one) and run this where the
+folder is:
+
+```sh
+cd ~/Kin
+sed -i -e '/"file":"signature.json"/d' -e '/"op":"[a-z_]*signature/d' .kin/changes-*.jsonl
+for f in $(ls signature | grep -E '^[0-9a-f]{32}\.'); do grep -qs "$f" signature.json || rm "signature/$f"; done
+```
+
+The signature you have now stays. Its earlier changes can't be undone after that,
+and Kin says it was last changed outside Kin. A server's nightly backups keep the
+old ones up to 30 more days. The page that `kin preview` or `o` made stays until you
+log out, in `$XDG_RUNTIME_DIR/kin-preview`.

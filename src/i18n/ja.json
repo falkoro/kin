@@ -290,6 +290,7 @@
   "Where does %1 stand?": "%1の状況は？",
   "Which %1? Nothing is written until you choose.": "どの%1ですか？選ぶまで書き込まれません。",
   "Who?": "誰？",
+  "Without pictures, “%1” reads: “%2”": "画像なしでは、“%1”は“%2”と表示されます",
   "You looked up to here, %1": "ここまで確認済み、%1",
   "Your signature comes under it by itself:": "署名は自動で下に追加されます:",
   "Yours, in %1": "%1内のあなたの分",

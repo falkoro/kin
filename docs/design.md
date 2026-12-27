@@ -269,7 +269,8 @@ tests use `kin-graph-test`, the same source built with one, which talks to
 **Two versions.** Every mail is `multipart/alternative`: the draft's plain text,
 and HTML that `mailHtml()` makes from that same text. It escapes everything, turns
 blank lines into paragraphs, and makes a link only of a web address that is
-written out, so its text is always where it goes. Nobody hands Kin HTML, and it
+written out, so its text is always where it goes. One with letters that may only
+look like others is listed under the mail in the form that gives them away. Nobody hands Kin HTML, and it
 has no scripts, no tracking and nothing that loads from elsewhere.
 
 **The signature** is one JSON object: `details` (a name, a phone number…) that Kin
@@ -280,7 +281,7 @@ lays out, or `rows` of columns of text, link, image and divider blocks.
 file edited by hand, and again on the computer that sends. It refuses hidden
 characters, any address that isn't https, mailto or tel, and a link whose text
 names another address than its target. `readPicture` takes PNG, JPEG and GIF apart
-and keeps only the picture. A signature that can't be used stops the mail; Kin
+and keeps only what draws the picture. A signature that can't be used stops the mail; Kin
 never leaves it out in silence.
 
 Agents may change it, since a mail still leaves only after you looked. So each
@@ -288,6 +289,8 @@ change is one in the journal, with its author; the send dialog and `kin send` sa
 who made the last one; undo puts it back. A picture's file is named after its
 contents and never changes, so an undo finds the one it had. Files that no longer
 show are pruned above 20, and an undo that needs one of those says it can't.
+What an earlier signature said stays in the journal, also after a reset or a
+`forget`; [signature.md](signature.md) has how to remove it by hand.
 
 **The preview is the mail.** The window, `kin preview`, `preview-signature` and the
 card all show what `mailHtml()` returns, the function `message()` sends. One thing
@@ -297,6 +300,38 @@ part of HTML, so the layout stays within that part: tables, padding, inline
 styles. What it can't do is written down in [signature.md](signature.md): a dark
 version, and round corners, which the window cuts into the picture itself. It
 decodes each picture before it shows or sends it, and refuses one it can't read.
+`kin send` can't, and says so.
+
+**What a receiver gets that the mail as drawn doesn't show.** You confirm what you
+see, so each of these is shown beside it, made harmless, or named here as a limit.
+
+| A receiver can | Kin |
+|---|---|
+| read an alt text with pictures blocked, or hear it | lists each one: the send dialog, the card, `kin send`, `kin preview` |
+| follow a link whose words don't say where it goes, or whose letters only look like others | lists its real target in the same places |
+| see white on a transparent picture, or a white line, in a dark mail program | puts white behind the picture, unless the layout names a colour; refuses the line, as it does text that can't be read on white |
+| see a picture in other colours than Kin's window does | leaves out its colour profile and gamma |
+| read the name of an attached picture | names them `picture-1.png` and so on itself |
+| read the plain part | `p` in the send dialog, and `kin send`; it says nothing the HTML and the list don't |
+| get text in the other direction | `dir` is in the HTML that every view draws; marks that turn text round are refused |
+| find a title, a comment, a hidden preview line or a class | there is no title, comment or hidden line; the classes are Kin's own, made of the colours |
+
+What is left, and isn't shown:
+
+- **The whole picture.** A receiver can open or save it at its full size, up to 2000
+  pixels, with what is too small to read in the signature. Where `radius` cuts its
+  corners, some mail programs (Outlook on Windows) show them. To see all of it, press
+  `o` or run `kin preview`, and open the picture by itself in the browser.
+- **Links that a mail program makes itself**, of `example.com` or a phone number in
+  plain words. They go where the words say, but a look-alike letter in one is only
+  pointed out after `http://` or `https://`.
+- **Colours a mail program makes up** for its dark look, without going by Kin's.
+- **The headers besides From, To and Subject:** the time with its time zone, and a
+  Message-ID with that time, your domain and the word `kin`. A picture's Content-ID
+  has the id you gave it. Only the message's source shows these.
+- **Words hidden in ordinary characters:** joiners spread one by one between letters,
+  and spaces.
+- **Bytes inside a picture's own data,** which no program shows.
 
 **Undo.** A sent mail can't be unsent, so its change can't be undone, and undoing
 the draft's own change doesn't bring it back. **Merge** moves drafts along and

@@ -183,7 +183,7 @@ private:
     QStringList m_undo, m_redo;
     QJsonObject m_conflictUndo, m_signature;
     int m_changeCount = 0, m_busy = 0;
-    bool m_clearDeck = false, m_loaded = false, m_online = true, m_active = false;
+    bool m_clearDeck = false, m_loaded = false, m_online = true, m_active = false, m_askedAgain = false;
     QTimer m_poll;
     QFileSystemWatcher m_watcher;
 };

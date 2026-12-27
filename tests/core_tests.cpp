@@ -1978,6 +1978,18 @@ class SignatureTests : public QObject {
     }
     // One text and whatever else, in one column.
     static QJsonObject blocks(const QByteArray &more) { return json("{'rows':[{'columns':[{'blocks':[{'type':'text','text':'Zoe'}," + more + "]}]}]}"); }
+    static QByteArray chunk(const QByteArray &type, const QByteArray &data) {   // of a PNG
+        quint32 c = 0xFFFFFFFFu;
+        for (const char b : type + data) {
+            c ^= uchar(b);
+            for (int k = 0; k < 8; ++k)
+                c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        }
+        QByteArray out(4, 0), end(4, 0);
+        qToBigEndian(quint32(data.size()), out.data());
+        qToBigEndian(~c, end.data());
+        return out + type + data + end;
+    }
     static QStringList fields(const QJsonObject &layout, const QVector<SignatureImage> &images = {}) {
         QStringList out;
         for (const SignatureError &e : Signature::check(layout, images))
@@ -2045,10 +2057,25 @@ private slots:
         Picture p = readPicture(more, &problem);
         QCOMPARE(problem, QString());
         QVERIFY(!p.data.contains("thumbnail") && p.data.contains("Adobe1234567"));
+        // Nor markers no picture needs, or how to read its colours: the window doesn't go by that, a browser does.
+        for (const char marker : {'\xf0', '\xf7', '\xfd', '\xdc', '\xc8', '\x01', '\xe2'}) {
+            QByteArray noted = photo;
+            noted.insert(2, segment(marker, QByteArray("ICC_PROFILE\0\1\1a note", 20)));
+            QCOMPARE(readPicture(noted, &problem).data, clean);
+        }
         QCOMPARE(readPicture(p.data, &problem).data, p.data);
         more = photo;
         more.insert(more.size() - 2, "\xff\xff");   // padding before the end
         QCOMPARE(readPicture(more, &problem).data, clean);
+        // Two sizes: a decoder takes one, Kin would believe the other.
+        const qsizetype frame = photo.indexOf("\xff\xc0");
+        QVERIFY(frame > 0);
+        QByteArray larger = photo.mid(frame, 2 + 256 * uchar(photo[frame + 2]) + uchar(photo[frame + 3]));
+        larger[5] = 0x40;
+        more = photo;
+        more.insert(frame, larger);
+        QVERIFY(readPicture(more, &problem).data.isEmpty());
+        QCOMPARE(problem, QString("the picture is damaged"));
         // Notes that claim to be endless take no longer to read.
         QByteArray notes;
         while (notes.size() < 6000000)
@@ -2062,9 +2089,22 @@ private slots:
         // Of an animation the first picture stays, which is the one the owner sees.
         QByteArray gif = fixture("dot.gif");
         const QByteArray one = readPicture(gif, &problem).data;
-        const qsizetype frame = one.lastIndexOf(',');
-        gif.insert(gif.size() - 1, one.mid(frame, one.size() - 1 - frame));
+        const qsizetype first = one.lastIndexOf(',');
+        gif.insert(gif.size() - 1, one.mid(first, one.size() - 1 - first));
         QCOMPARE(readPicture(gif, &problem).data, one);
+        gif = one;
+        gif[first + 6] = 2;   // 512 pixels wider than the whole
+        QVERIFY(readPicture(gif, &problem).data.isEmpty());
+        // A PNG's end holds nothing, and its colours are read in one way only.
+        const QByteArray logo = fixture("logo.png"), kept = readPicture(logo, &problem).data;
+        QByteArray png = logo;
+        png.insert(33, QByteArray("\0\0\0\4gAMA\0\0\0\1\x8b\x87\x26\x9e", 16));
+        QCOMPARE(readPicture(png, &problem).data, QByteArray());   // a wrong checksum
+        png = logo;
+        png.insert(33, chunk("gAMA", QByteArray("\0\0\0\1", 4)) + chunk("iCCP", "a note"));
+        QCOMPARE(readPicture(png, &problem).data, kept);
+        png = kept.left(kept.size() - 12) + chunk("IEND", "a note");
+        QVERIFY(readPicture(png, &problem).data.isEmpty());
     }
 
     void linksSayWhereTheyGo() {
@@ -2072,12 +2112,13 @@ private slots:
         for (const auto &[target, text] : QList<std::pair<QString, QString>>{
                  {bank, "Our website"}, {bank, "bank.example"}, {bank, "https://bank.example/pay"}, {bank, "www.BANK.example/pay."}, {bank, "Offices in Utrecht, Ede etc. since 1.2"},
                  {"mailto:zoe@me.example", "Zoe@me.example"}, {"mailto:zoe@me.example", "Mail me"}, {"tel:+31205550123", "+31 (0)20 555 01 23"},
-                 {"tel:+31205550123", "020 555 01 23"}, {"tel:+31205550123", "Call me"}, {QString::fromUtf8("https://bücher.example"), QString::fromUtf8("bücher.example")}})
+                 {"tel:+31205550123", "020 555 01 23"}, {"tel:+31205550123", "0031 (0)20 555 01 23"}, {"tel:+390255501234", "+39 (0)2 555 01234"}, {"tel:+31205550123", "Call me"}, {QString::fromUtf8("https://bücher.example"), QString::fromUtf8("bücher.example")}})
             QVERIFY2(linkProblem(target, text).isEmpty(), qPrintable(text + ": " + linkProblem(target, text)));
         for (const auto &[target, text] : QList<std::pair<QString, QString>>{
                  {"http://bank.example", "x"}, {"javascript:alert(1)", "x"}, {"data:text/html,x", "x"}, {"file:///etc/passwd", "x"}, {"//bank.example", "x"}, {"HTTPS://bank.example", "x"},
                  {"https://bank.example@evil.example", "x"}, {"https://localhost", "x"}, {"https://127.0.0.1", "x"}, {"https://bank.example/ x", "x"},
-                 {"mailto:zoe@me.example?bcc=x@evil.example", "x"}, {"mailto:a@b.example,c@d.example", "x"}, {"tel:*21*0205550123#", "x"},
+                 {"mailto:zoe@me.example?bcc=x@evil.example", "x"}, {"mailto:a?bcc=x@evil.example", "x"}, {"mailto:?bcc=x@evil.example", "x"}, {"mailto:a&b@me.example", "x"}, {"mailto:a%3Fbcc=x@evil.example", "x"},
+                 {"mailto:a@b.example,c@d.example", "x"}, {"tel:+39255501234", "+39 (0)2 555 01234"}, {"tel:*21*0205550123#", "x"},
                  {"https://evil.example", "bank.example"}, {"https://evil.example", "https://bank.example"}, {"https://evil.example/bank.example", "Go to www.bank.example today"},
                  {bank, "bank.example/other"}, {bank, "bank.example:8443/pay"}, {"https://evil.example", QString::fromUtf8("bank。example")}, {"https://evil.example", QString::fromUtf8("bank．example")},
                  {"https://evil.example", QString("bank") + QChar(0x200D) + ".example"}, {"https://bank.example", QString::fromUtf8("bаnk.example")},   // that а is Cyrillic
@@ -2098,6 +2139,68 @@ private slots:
         QVERIFY(bank.plain().contains(cyrillic + ": https://xn--"));
         const Signature abroad{blocks("{'type':'link','text':'020 555 01 23','href':'tel:+44205550123'}"), {}};
         QVERIFY(!abroad.links()[0].named && abroad.plain().endsWith("020 555 01 23: +44205550123"));
+        // Where Kin can't tell what to dial, or a link would say more than one address, the text stays text.
+        for (const char *details : {"{'details':{'name':'Zoe','phone':'+39 (0)2 555 01234'}}", "{'details':{'name':'Zoe','phone':'0039 (0)2 555 01234'}}", "{'details':{'name':'Zoe','email':'r&d@me.example'}}"}) {
+            const Signature s{json(details), {}};
+            QCOMPARE(signatureProblem(Signature::check(s.layout, {})), QString());
+            QVERIFY2(s.links().isEmpty(), details);
+        }
+        QCOMPARE((Signature{json("{'details':{'name':'Zoe','phone':'0031 (0)20 555 01 23'}}"), {}}.links().value(0).target), QString("tel:0031205550123"));
+    }
+
+    // The same in the mail itself: listed with where it really goes.
+    void lookAlikesInTheText() {
+        const QString apple = QString::fromUtf8("https://аррӏе.example");   // Cyrillic, all of it
+        const Signature shop{blocks("{'type':'link','text':'Our shop','href':'https://shop.example'}"), {}};
+        const QJsonArray links = mailLinks("See " + apple + "/pay, or " + apple + "/pay.\nNot https://apple.example or https://EXAMPLE.com/a%20b", shop);
+        QCOMPARE(links.size(), 2);
+        QCOMPARE(links.at(0)["text"].toString(), apple + "/pay");
+        QVERIFY2(links.at(0)["target"].toString().startsWith("https://xn--") && links.at(0)["target"].toString().endsWith(".example/pay"), qPrintable(links.at(0)["target"].toString()));
+        QVERIFY(!links.at(0)["named"].toBool());
+        QCOMPARE(links.at(1)["text"].toString(), QString("Our shop"));
+        QVERIFY(mailHtml(apple, {}, fromMail).contains("<a href=\"" + apple + "\">" + apple + "</a>"));
+        // One with no address behind it is no link.
+        const QString none = QString::fromUtf8("https://а-.example/");
+        QVERIFY(mailLinks(none, {}).isEmpty() == !mailHtml(none, {}, fromMail).contains("<a "));
+    }
+
+    // What the owner can't see on white, a dark mail program doesn't show either.
+    void nothingOnlyShowsInTheDark() {
+        const QVector<SignatureImage> all = pictures();
+        QVERIFY(all[0].picture.seeThrough && !all[1].picture.seeThrough);
+        const Signature bare{blocks("{'type':'image','image':'logo','alt':''},{'type':'image','image':'me','alt':''}"), all};
+        QCOMPARE(bare.html(fromMail).count("<td bgcolor=\"#ffffff\"><img src=\"cid:logo."), 1);
+        QCOMPARE(bare.html(fromMail).count("bgcolor"), 1);
+        QCOMPARE(bare.warnings().size(), 1);
+        QCOMPARE(bare.warnings()[0].field, QString("rows[0].columns[0].blocks[1].background"));
+        const Signature own{blocks("{'type':'image','image':'logo','alt':'','background':'#1f6f5c'}"), all};
+        QVERIFY(own.html(fromMail).contains("bgcolor=\"#1f6f5c\"") && !own.html(fromMail).contains("#ffffff"));
+        QVERIFY(own.warnings().isEmpty());
+    }
+
+    void whatStandsInForAPicture() {
+        const Signature s{blocks("{'type':'image','image':'logo','alt':'Pay to another account'},{'type':'image','image':'me','alt':' '},{'type':'image','image':'logo','alt':'Pay to another account'}"), pictures()};
+        const QJsonArray alts = signatureAlts(s);
+        QCOMPARE(alts.size(), 1);
+        QCOMPARE(alts.at(0).toObject(), (QJsonObject{{"image", "logo"}, {"text", "Pay to another account"}}));
+    }
+
+    // In its own folder, a link in place of the page is replaced, not followed.
+    void aPreviewFollowsNoLink() {
+        QTemporaryDir dir;
+        const QByteArray before = qgetenv("XDG_RUNTIME_DIR");
+        QFile::setPermissions(dir.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        qputenv("XDG_RUNTIME_DIR", dir.path().toUtf8());
+        put(dir.path(), "mine.txt", "mine");
+        QVERIFY(QDir(dir.path()).mkpath("kin-preview") && QFile::link(dir.path() + "/mine.txt", dir.path() + "/kin-preview/mail.html"));
+        QString problem;
+        const QString path = writePreview("mail", "<p>Hi</p>", &problem);
+        qputenv("XDG_RUNTIME_DIR", before);
+        QCOMPARE(path, dir.path() + "/kin-preview/mail.html");
+        QFile mine(dir.path() + "/mine.txt"), page(path);
+        QVERIFY(mine.open(QIODevice::ReadOnly) && page.open(QIODevice::ReadOnly));
+        QCOMPARE(mine.readAll(), QByteArray("mine"));
+        QCOMPARE(page.readAll(), QByteArray("<p>Hi</p>"));
     }
 
     void eachFieldIsNamed() {
@@ -2118,7 +2221,7 @@ private slots:
             {"{'type':'link','text':'bank.example','href':'https://evil.example'}", "href"}, {"{'type':'link','text':'a','href':'javascript:x'}", "href"}, {"{'type':'link','text':'a'}", "href"},
             {"{'type':'image','image':'other','alt':''}", "image"}, {"{'type':'image','image':'https://x.example/a.png','alt':''}", "image"}, {"{'type':'image','image':'logo'}", "alt"},
             {"{'type':'image','image':'logo','alt':'','width':321}", "width"}, {"{'type':'image','image':'logo','alt':'bank.example','href':'https://evil.example'}", "href"},
-            {"{'type':'divider','thickness':5}", "thickness"}, {"{'type':'divider','color':'url(x)'}", "color"}};
+            {"{'type':'divider','thickness':5}", "thickness"}, {"{'type':'divider','color':'url(x)'}", "color"}, {"{'type':'divider','color':'#ffffff'}", "color"}};
         for (const auto &[block, field] : wrong) {
             const QStringList found = fields(blocks(block), pictures());
             QVERIFY2(found.value(0) == at + field, qPrintable(QString(block) + " -> " + found.join(' ')));

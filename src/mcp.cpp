@@ -158,7 +158,7 @@ const QVector<Tool> &toolTable() {
          {"id", "data"}, false, false, false},
         {"remove_signature_image", "remove-signature-image", "Take a picture away that the signature no longer shows.",
          {{"id", str("its id")}, {"source", sourceSchema()}}, {"id"}, false, false, false},
-        {"reset_signature", "reset-signature", "Take the whole signature and its pictures away, when the user asks for it. Undo puts them back.",
+        {"reset_signature", "reset-signature", "Take the signature and its pictures from the user's mails, when they ask for it. Undo puts them back; the journal keeps what they said.",
          {{"source", sourceSchema()}}, {}, false, true, false},
         {"undo", "undo", "Undo a change, or one edit of it; the latest when no change is given.",
          {{"change", str("a change id (c-…)")}, {"edit", QJsonObject{{"type", "integer"}}}, {"restore_anyway", QJsonObject{{"type", "boolean"}}}},
@@ -320,7 +320,8 @@ QJsonObject McpSession::callTool(const QString &name, QJsonObject args) {
             shown = call, shown["embed_images"] = true;
         else
             shown["draft"] = r.json.contains("draft") ? r.json["draft"] : call["draft"];
-        answer["_meta"] = QJsonObject{{"kin/card", runCommand("preview-signature", shown, context).json}};
+        const CommandResult card = runCommand("preview-signature", shown, context);
+        answer["_meta"] = QJsonObject{{"kin/card", card.error.isEmpty() ? card.json : QJsonObject{{"reason", "Kin can't show it: " + card.error + "."}}}};
     }
     return answer;
 }

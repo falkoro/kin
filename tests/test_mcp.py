@@ -423,6 +423,27 @@ class McpCase(Fixture):
         self.assertIn('src="data:image/png;base64,', self.call(t, "preview_signature", embed_images=True)[1]["html"])
         self.assertEqual(self.call(t, "preview_signature", signature={"details": {"name": ""}})[1]["errors"][0]["field"], "details.name")
 
+        # What saving refuses, the try-out refuses too.
+        for wrong in ('{"details": {"name": "Someone"}}', None, {}, []):
+            for tool in ("set_signature", "preview_signature"):
+                self.assertTrue(self.call(t, tool, signature=wrong)[0], (tool, wrong))
+        dot, logo = (base64.b64encode((FIXTURES / name).read_bytes()).decode() for name in ("dot.gif", "logo.png"))
+        for tried in ({"Bad Id!": dot}, {'a"><b>': dot}, {f"p{i}": dot for i in range(4)}, {"photo": "PHN2Zz4="}, [dot]):
+            self.assertTrue(self.call(t, "preview_signature", signature={"details": {"name": "Someone"}}, images=tried)[0], list(tried))
+        self.assertFalse(self.call(t, "preview_signature", signature={"details": {"name": "Someone", "image": "dot"}}, images={"dot": dot})[0])
+        # And what mends a broken one, it shows.
+        path = self.folder / "signature.json"
+        whole = path.read_text()
+        path.write_text(json.dumps({**json.loads(whole), "details": {"role": "no name"}}))
+        self.assertTrue(self.call(t, "preview_signature")[0])
+        self.assertFalse(self.call(t, "preview_signature", signature={"details": {"name": "Noor", "image": "logo"}})[0])
+        kept, = (self.folder / "signature").iterdir()
+        path.write_text(whole)
+        kept.rename(kept.with_suffix(".gone"))
+        self.assertTrue(self.call(t, "preview_signature")[0])
+        self.assertFalse(self.call(t, "preview_signature", images={"logo": logo})[0])
+        kept.with_suffix(".gone").rename(kept)
+
         self.assertTrue(self.call(t, "remove_signature_image", id="logo")[0])   # it is shown
         self.assertFalse(self.call(t, "reset_signature")[0])
         self.assertFalse(self.call(t, "undo")[0])

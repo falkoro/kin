@@ -290,6 +290,7 @@
   "Where does %1 stand?": "%1 ไปถึงไหนแล้ว",
   "Which %1? Nothing is written until you choose.": "%1 ใด? ยังไม่บันทึกจนกว่าคุณจะเลือก",
   "Who?": "ใคร?",
+  "Without pictures, “%1” reads: “%2”": "ถ้าไม่มีรูปภาพ “%1” จะอ่านว่า “%2”",
   "You looked up to here, %1": "คุณดูถึงตรงนี้ %1",
   "Your signature comes under it by itself:": "ลายเซ็นของคุณจะต่อท้ายด้านล่างเอง:",
   "Yours, in %1": "ของคุณ ใน %1",

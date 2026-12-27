@@ -113,7 +113,7 @@ function show(result) {
   if (!card.html) {
     el("to").textContent = "";
     el("by").textContent = "";
-    el("subject").textContent = answer.reason || (result && result.isError && result.content?.[0]?.text) || "Kin has nothing to show here.";
+    el("subject").textContent = card.reason || answer.reason || (result && result.isError && result.content?.[0]?.text) || "Kin has nothing to show here.";
     el("foot").hidden = true;
     return;
   }
@@ -139,6 +139,12 @@ function show(result) {
     const item = document.createElement("li"), text = document.createElement("bdi");
     text.textContent = link.text || "The picture";
     item.append(text, " links to " + link.target);
+    el("links").append(item);
+  }
+  for (const alt of card.alts || []) {
+    const item = document.createElement("li"), text = document.createElement("bdi");
+    text.textContent = alt.text;
+    item.append("Without pictures, “" + alt.image + "” reads: “", text, "”");
     el("links").append(item);
   }
 }

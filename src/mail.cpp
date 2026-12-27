@@ -3,12 +3,14 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonObject>
+#include <QMap>
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QThread>
+#include <QUrl>
 #include <unistd.h>
 
 #include "outbound.h"
@@ -79,26 +81,38 @@ QByteArray quotedPrintable(const QByteArray &text) {
     return out;
 }
 
-// One line of a draft as HTML: escaped, its spaces kept, and each web address
-// a link that shows exactly where it goes.
-QString htmlLine(const QString &line) {
+// Where an address goes, in ASCII, so a look-alike letter shows; "" when it can't go anywhere.
+QString inAscii(const QString &url) { return isAscii(url) ? url : QString::fromLatin1(QUrl(url).toEncoded()); }
+
+// The web addresses written out in a line, by where each starts.
+QMap<qsizetype, QString> addresses(const QString &line) {
     static const QRegularExpression address("(?<![\\p{L}\\p{N}])https?://[\\p{L}\\p{M}\\p{N}._~:/?#\\[\\]@!$&'()*+,;=%-]+", QRegularExpression::CaseInsensitiveOption);
-    const auto plain = [](const QString &text) {
-        static const QRegularExpression run(" (?= )");
-        return text.toHtmlEscaped().replace('\t', "    ").replace(run, "&nbsp;");
-    };
-    QString out;
-    qsizetype done = 0;
+    QMap<qsizetype, QString> out;
     for (auto it = address.globalMatch(line); it.hasNext();) {
         const auto m = it.next();
         QString url = m.captured();
         // What ends the sentence isn't part of the address, nor is a bracket that opened before it.
         while (QString(".,;:!?'").contains(url.back()) || (url.back() == ')' && url.count(')') > url.count('(')) || (url.back() == ']' && url.count(']') > url.count('[')))
             url.chop(1);
-        if (url.endsWith("//"))
-            continue;
-        out += plain(line.mid(done, m.capturedStart() - done)) + "<a href=\"" + url.toHtmlEscaped() + "\">" + url.toHtmlEscaped() + "</a>";
-        done = m.capturedStart() + url.size();
+        if (!url.endsWith("//") && !inAscii(url).isEmpty())
+            out[m.capturedStart()] = url;
+    }
+    return out;
+}
+
+// One line of a draft as HTML: escaped, its spaces kept, and each web address
+// a link that shows exactly where it goes.
+QString htmlLine(const QString &line) {
+    const auto plain = [](const QString &text) {
+        static const QRegularExpression run(" (?= )");
+        return text.toHtmlEscaped().replace('\t', "    ").replace(run, "&nbsp;");
+    };
+    QString out;
+    qsizetype done = 0;
+    const QMap<qsizetype, QString> links = addresses(line);
+    for (const auto &[at, url] : links.asKeyValueRange()) {
+        out += plain(line.mid(done, at - done)) + "<a href=\"" + url.toHtmlEscaped() + "\">" + url.toHtmlEscaped() + "</a>";
+        done = at + url.size();
     }
     out += plain(line.mid(done));
     return out.startsWith(' ') ? "&nbsp;" + out.mid(1) : out;
@@ -112,8 +126,9 @@ QByteArray textPart(const char *type, const QString &text) {
     return "Content-Type: " + QByteArray(type) + "; charset=UTF-8\nContent-Transfer-Encoding: quoted-printable\n\n" + quotedPrintable(text.toUtf8());
 }
 
-QByteArray imagePart(const SignatureImage &image) {
-    const QByteArray name = image.id.toLatin1() + '.' + image.picture.extension(), data = image.picture.data.toBase64();
+// Its name is Kin's own: a receiver may see it, and the owner's views don't show it.
+QByteArray imagePart(const SignatureImage &image, int number) {
+    const QByteArray name = "picture-" + QByteArray::number(number) + '.' + image.picture.extension(), data = image.picture.data.toBase64();
     QByteArray part = "Content-Type: " + image.picture.type + "; name=\"" + name + "\"\nContent-Transfer-Encoding: base64\nContent-ID: <" + image.contentId().toLatin1()
                       + ">\nContent-Disposition: inline; filename=\"" + name + "\"\n\n";
     for (qsizetype i = 0; i < data.size(); i += 76)
@@ -214,12 +229,26 @@ QString mailHtml(const QString &text, const Signature &signature, const ImageSou
            "word-break:break-word\">\n" + body + "</div>\n" + signature.html(source) + "</body></html>\n";
 }
 
+QJsonArray mailLinks(const QString &text, const Signature &signature) {
+    QJsonArray out;
+    for (const QString &line : text.split('\n')) {
+        for (const QString &url : addresses(line)) {
+            const QJsonObject link{{"text", url}, {"target", inAscii(url)}, {"named", false}};
+            if (!isAscii(url) && !out.contains(link))
+                out << link;
+        }
+    }
+    for (const QJsonValue &link : signatureLinks(signature))
+        out << link;
+    return out;
+}
+
 QByteArray message(const Mail &mail) {
     QByteArray html = textPart("text/html", mailHtml(mail.text, mail.signature, fromMail));
     if (const QVector<SignatureImage> images = mail.signature.used(); !images.isEmpty()) {
         html = "Content-Type: multipart/related; type=\"text/html\"; boundary=\"" + related + "\"\n\n--" + related + '\n' + html;
-        for (const SignatureImage &image : images)
-            html += "\n--" + related + '\n' + imagePart(image);
+        for (int i = 0; i < images.size(); ++i)
+            html += "\n--" + related + '\n' + imagePart(images[i], i + 1);
         html += "\n--" + related + "--\n";
     }
     QByteArray m;
@@ -244,6 +273,7 @@ QString writePreview(const QString &name, const QString &html, QString *problem)
     QDir().mkpath(folder);
     const auto owner = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
     const QFileInfo made(folder);
+    QFile::remove(path);   // when it is a link, that goes and not what it points to
     QSaveFile file(path);
     if (made.isSymLink() || made.ownerId() != ::getuid() || !QFile::setPermissions(folder, owner | QFileDevice::ExeOwner)
         || !file.open(QIODevice::WriteOnly) || !file.setPermissions(owner) || file.write(html.toUtf8()) < 0 || !file.commit()) {
