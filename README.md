@@ -5,7 +5,8 @@
 Kin is a personal CRM kept as plain Markdown files, one per person. It is
 built for agents: you tell Claude Code what happened, and it records the whole
 sentence in Kin with one call. Every write says where it came from and can be
-undone. A small window answers "who do I owe what today". Kin runs on one
+undone. A small window answers "who do I owe what today". Kin also keeps track
+of outreach: agents and you draft e-mails, and only you send them. Kin runs on one
 computer, or as a small server in a container that each of your computers and
 agents reaches with its own token.
 
@@ -19,6 +20,7 @@ The window follows Omarchy's language. Its catalogs other than English, in
 - [The client](#the-client)
 - [Local mode, without a server](#local-mode-without-a-server)
 - [Using Kin](#using-kin): the short form, keys, importing contacts, commands, HTTP, MCP
+- [Outreach and e-mail](#outreach-and-e-mail)
 - [Privacy](#privacy)
 - [The files](#the-files)
 - [Tests](#tests)
@@ -161,6 +163,10 @@ command = "claude"
 model = "haiku"
 max_budget_usd = 0.05
 own_settings = false
+
+[mail]
+from = "Robin Example <robin@example.com>"
+command = "msmtp"
 ```
 
 | Key | What it does |
@@ -171,6 +177,8 @@ own_settings = false
 | `[agent] model` | The model it uses. Default `haiku`. |
 | `[agent] max_budget_usd` | A spending cap per sentence, passed only when `ANTHROPIC_API_KEY` is set. Default `0.05`. |
 | `[agent] own_settings` | `true` starts the agent with your own Claude Code settings and hooks. Kin leaves them out by default, so a job starts faster; turn this on if your login lives in those settings (an API key helper, say). |
+| `[mail] from` | Your name and address, as they go in the mails you send. Sending is off without it. |
+| `[mail] command` | The sendmail-compatible program that sends them, such as `msmtp`. Sending is off without it. See [Outreach and e-mail](#outreach-and-e-mail). |
 
 The token lives in `~/.config/kin/token`, mode 600. In the environment,
 `KIN_SERVER` overrides the url, `KIN_TOKEN` the token file, and `KIN_DIR` the
@@ -253,6 +261,7 @@ keyboard: Space gives it the keyboard, Esc takes it back.
 | `t` `p` `c` | Today, People, Changes |
 | Ctrl+Z | Undo your last action |
 | Ctrl+Shift+Z | Redo |
+| `b` | Outreach |
 | `i` | Import contacts from a .vcf file |
 | `?` | Show or hide the shortcuts |
 | `q` | Quit |
@@ -286,6 +295,17 @@ keyboard: Space gives it the keyboard, Esc takes it back.
 | `m` | Merge with another person |
 | Shift+Del | Forget this person |
 | `a` | Mark all as seen |
+
+**Outreach, and `w` and `g` on a person's page too**
+
+| Key | Does |
+|---|---|
+| `w` | Write an e-mail; Ctrl+Enter puts it in the outbox |
+| `g` | Set where they stand in outreach |
+| ← → | Between the people and the outbox |
+| Enter | Open their page, or change the draft |
+| Shift+S | Read a draft as it will go; then Ctrl+Enter sends it |
+| Del | Drop the draft |
 
 ### Importing contacts
 
@@ -332,6 +352,12 @@ waiting for you, with its JSON on stdout. `kin --help` lists the arguments.
 | `kin new <name> [--kind K] [--org O] [--email E] [--yes]` | Add a person |
 | `kin choose <pending> <person\|new\|drop>` | Settle a write that waits for you |
 | `kin seen` | Mark To review as read |
+| `kin outreach [--status S]` | Who stands where in outreach, with their last contact and next follow-up |
+| `kin set-outreach <person> <status>` | `to contact`, `contacted`, `replied`, `not interested`, or `none` |
+| `kin draft <person> --subject S [--to ADDRESS] <text\|->` | Write an e-mail; it waits in the outbox |
+| `kin outbox [draft]` | The drafts that wait and who wrote them, or one in full |
+| `kin change-draft <draft> [--to ADDRESS] [--subject S] [--text TEXT\|-]` | Change a draft |
+| `kin drop-draft <draft>` | Drop a draft |
 | `kin import vcard <file.vcf>` | Stage a contacts file; nothing is written until you choose |
 | `kin add-new` | Add every imported card that matched no one |
 | `kin import records <file.jsonl>` | Move another system's people, orgs and notes in, at once, as one change |
@@ -339,6 +365,7 @@ waiting for you, with its JSON on stdout. `kin --help` lists the arguments.
 | `kin merge <keep> <gone>` | Join two people into one |
 | `kin forget <person> --yes` | Delete a person and their text in the journal; can't be undone (nightly backups keep them up to 30 more days) |
 | `kin lint [--fix]` | List problems in the files, and fix what is safe |
+| `kin send <draft>` | Send one draft, from a terminal, after you read it and type `send` |
 | `kin tell <sentence\|-> [--about P]` | The short form at once, anything else to the agent |
 | `kin jobs [run]` | The agent's jobs, or run the queued ones |
 | `kin private <person>` | The path of their private facts file |
@@ -386,9 +413,10 @@ With a server, it is an HTTP entry with this computer's token, which
 ```
 
 - **Read:** `find_person`, `get_person`, `list_due`, `list_going_quiet`,
-  `search`.
+  `search`, `list_outreach`, `list_drafts`.
 - **Write:** `record`, `add_followup`, `complete_followup`, `set_fact`,
-  `create_person`.
+  `create_person`, `set_outreach`, `write_draft`, `change_draft`, `drop_draft`.
+  No tool sends.
 - **Upkeep:** `undo`, `merge` and `forget` appear only with
   `kin mcp --scope upkeep` or `/mcp?scope=upkeep`. This is a guard rail
   against a sweeping change by mistake, not a permission: any valid token can
@@ -396,6 +424,89 @@ With a server, it is an HTTP entry with this computer's token, which
 
 Free text in results is marked as quoted data, since Kin holds text other
 people wrote.
+
+## Outreach and e-mail
+
+Kin keeps where someone stands in your outreach: to contact, contacted,
+replied or not interested. It is one line in their file, next to the
+follow-ups you already keep. E-mails are written as drafts, by you or by an
+agent, and wait in the outbox until you send them, one at a time.
+
+![Outreach: people by where they stand, and the outbox with who wrote each draft](docs/outreach.png)
+
+### Set up sending
+
+Kin hands a mail to a program on your computer that speaks sendmail, the way
+`git send-email` does. [msmtp](https://marlam.de/msmtp/) is a small one. Set it
+up for your mail account first (on Arch, `sudo pacman -S msmtp`), and check that
+it sends on its own. Your password belongs in msmtp's settings; Kin never asks
+for it, sees it or stores it.
+
+`~/.config/msmtp/config`, mode 600:
+
+```
+defaults
+auth on
+tls on
+
+account example
+host smtp.example.com
+port 587
+user robin@example.com
+passwordeval "secret-tool lookup mail robin"
+from robin@example.com
+
+account default : example
+```
+
+Then tell Kin, in `~/.config/kin/kin.toml` on that computer:
+
+```toml
+[mail]
+from = "Robin Example <robin@example.com>"
+command = "msmtp"
+```
+
+`command` may have arguments, such as `msmtp -a example`. Kin adds `-i` and the
+one address, and starts the program directly, never through a shell. With a
+server this is still a setting of your own computer: the server never sends.
+
+### Send one
+
+1. Someone writes a draft: `w` in the window, `kin draft`, or an agent. It goes
+   to one address that person has in Kin.
+2. Press `b` for Outreach, → for the outbox, and Shift+S on a draft. Kin shows
+   the sender, the recipient, the subject and the whole text.
+3. Ctrl+Enter sends exactly that. In a terminal, `kin send <draft>` shows the
+   same and waits until you type `send`.
+
+After that the draft is gone from the outbox, the Timeline has a "mail out" line
+with the subject and the mail's Message-ID, someone "to contact" is "contacted",
+and they are no longer going quiet. Undo can't unsend a mail, and says so.
+
+- **It changed while you read.** Kin sends nothing and shows it again.
+- **It failed.** Kin says why; the draft stays.
+- **Kin isn't sure.** When the computer or the mail program stops halfway,
+  the draft is marked unsure and can't be sent again until you say what
+  happened. Look in your Sent folder, then press Shift+S or run `kin send`
+  again to answer. Some providers don't put mail sent this way in Sent; msmtp's
+  own log (`logfile`) also tells you.
+- **Not interested.** Someone with that status can't be mailed until you change
+  it.
+
+### What it doesn't do
+
+- **Kin does not read mail.** An answer counts once it is recorded: tell Kin or
+  your agent ("mail in from Sanne, she likes it"), and "contacted" becomes
+  "replied".
+- No sending to several people, sequences, scheduled mail, cc or bcc.
+- No HTML, attachments, tracking pixels or open tracking.
+
+**The limit.** Agents have no way to send through Kin: no MCP tool, no HTTP
+command, no `--yes`, and `kin send` and the window refuse when an agent started
+them. But an agent that has a shell on your computer can run msmtp itself, or
+pretend to be you in a terminal. Kin can't stop that; what your agent may run
+is up to the agent's own permissions.
 
 ## Privacy
 
@@ -458,6 +569,8 @@ Kin and agents never write below this heading.
 - Every line Kin writes says where it came from (`[via:: …]`) and has a stable
   id (`^k-…`), so it can be traced and undone. Kin changes only the lines it
   means to; your own formatting survives.
+- `outreach: to contact` in the front matter is where someone stands. Drafts
+  live in `Kin/drafts/`, one file each. Folders without either need nothing.
 - Orgs live in `Kin/orgs/`, the journal in `Kin/.kin/`, and the kinds of
   people in `Kin/kin.toml`.
 

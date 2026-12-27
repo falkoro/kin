@@ -38,6 +38,8 @@ Kin runs in one of two ways, and every command works the same in both:
 - **Agents never confirm their own guesses.** Someone new who looks like
   someone already in Kin becomes a pending choice, not a near-duplicate.
 - **Private stays on the computer it was written on.** See "Privacy".
+- **Only you send.** Agents and you write e-mail drafts; a mail leaves only
+  after you read it and confirm it, one at a time. See "Outreach and e-mail".
 - **No nagging.** Going quiet is capped at five people, and late follow-ups
   can be cleared in one action.
 
@@ -47,6 +49,7 @@ Kin runs in one of two ways, and every command works the same in both:
 Kin/
   people/sanne-bakker.md
   orgs/acme.md
+  drafts/d-7f3k.md              an e-mail that waits for you, one file each
   .kin/changes-<host>.jsonl     the journal, one file per machine that writes
   kin.toml                      shared settings: the kinds of people and their labels
 ```
@@ -85,8 +88,8 @@ The rules:
 
 - **Front matter** is flat keys, block lists and bare `YYYY-MM-DD` dates, the
   way Obsidian writes it. Kin reads `id`, `name`, `kind`, `org`, `aliases`,
-  `emails`, `phones`, `rhythm` (`2w`, `3w`, `1m`, `2m`…) and `how_we_met`, and
-  leaves every other key alone.
+  `emails`, `phones`, `rhythm` (`2w`, `3w`, `1m`, `2m`…), `how_we_met` and
+  `outreach`, and leaves every other key alone.
 - **The id is separate from the file name**, so renaming a file or an org
   keeps every link.
 - **Timeline lines have a type:** `call`, `meeting`, `coffee`, `mail in`,
@@ -153,6 +156,79 @@ for each edited line its file, id, and text before and after.
 - **Seen** marks the changes you have looked at, so the window can show what
   agents did since.
 
+## Outreach and e-mail
+
+**Status.** `outreach:` in a person's front matter is `to contact`,
+`contacted`, `replied` or `not interested`; without it they aren't in outreach.
+There is no second follow-up: the list shows the next one from `## Next`.
+Sending a mail moves "to contact" to "contacted". Recording a "mail in" moves
+"contacted" to "replied", unless a later "mail out" is already there. Both are
+edits of the same change, so undoing it takes the status back too. A status Kin
+can't read is reported by `kin lint` and blocks mailing, since it may be a no.
+
+**Drafts.** A draft is a file, `drafts/<id>.md`:
+
+```markdown
+---
+id: d-7f3k
+person: p-7f3k
+to: sanne@acme.example
+subject: Your quote
+by: claude-code on laptop
+written: 2026-12-14T09:12:03+01:00
+---
+
+Hi Sanne, …
+```
+
+The address must be one that person has in Kin, and plain enough that it can't
+be read as an option, a second address or a comment. The subject and the text
+can't hold line breaks (in the subject), control characters or marks that turn
+the writing direction around, because what you confirm must be what goes. A new
+draft to someone who is not interested is refused. An id is never used twice.
+
+**Sending** happens on the computer where you confirm, also with a server:
+
+1. The window or `kin send` shows the draft and waits for you.
+2. `mail-started` marks the draft as being sent, under the write lock, with the
+   Message-ID it will have. It carries a hash of what you saw; when the draft
+   is different now, it is refused and shown again. Whoever comes second (another
+   window, a retry) finds the mark and is refused.
+3. `src/mail.cpp` writes the message (RFC 5322: encoded headers, quoted-printable
+   UTF-8, one `To` with the bare address, so Kin's name for someone never
+   leaves) and gives it on stdin to the program under `[mail]`, started with an
+   argument list, never through a shell.
+4. `mail-ended` records what came of it, in one change: the "mail out" line with
+   the subject and `[via:: email <message-id>]`, the status, and the draft's
+   removal.
+
+| The mail program | The draft |
+|---|---|
+| exits 0 | gone; the mail is on the Timeline |
+| can't be started, or exits with another code | stays; Kin says why |
+| exits 74 or 76, is killed, or takes over 2 minutes | unsure |
+| never reports back (a crash, a power cut) | unsure after 5 minutes |
+
+An unsure draft can't be sent, changed or dropped until you say what happened.
+Kin never decides that by itself, since a wrong guess sends a mail twice.
+
+**Undo.** A sent mail can't be unsent, so its change can't be undone, and undoing
+the draft's own change doesn't bring it back. **Merge** moves drafts along and
+keeps the status that is furthest; a "not interested" on either side stays.
+**Forget** removes the drafts, and the sent text with the rest of the journal.
+A sent text is kept only in the journal, in the change that wrote the draft.
+
+**Who may send.** `kin send` wants a real terminal on both sides, takes no flags,
+and refuses an agent (`CLAUDECODE` or `KIN_ACTOR` in its environment). The window
+refuses when an agent started it, and when `OMARCHY_LOOK_KEYS` presses its keys.
+There is no MCP tool. Over HTTP there is no command that sends, only the two that
+keep the books, and those refuse any client but the command line and the window.
+That stops mistakes, not malice: whoever holds a device token can write false
+books, and an agent with your shell can run your mail program itself.
+
+Kin doesn't read mail. It has no inbox, no tracking and no way to send to more
+than one person at a time.
+
 ## Importing contacts
 
 `kin import vcard <file.vcf>` (or `i` in the window) reads a vCard file:
@@ -201,9 +277,10 @@ The CLI is the API. Every command takes `--json`. The rule for exit codes:
 
 | Read | Write | Upkeep |
 |---|---|---|
-| `today`, `due`, `quiet`, `who`, `show`, `search`, `people`, `changes` | `record`, `log`, `follow-up`, `fact`, `done`, `snooze`, `not-now`, `drop-rhythm`, `clear-deck`, `new`, `choose`, `seen`, `import`, `add-new` | `undo`, `merge`, `forget`, `lint` |
+| `today`, `due`, `quiet`, `who`, `show`, `search`, `people`, `changes`, `outreach`, `outbox` | `record`, `log`, `follow-up`, `fact`, `done`, `snooze`, `not-now`, `drop-rhythm`, `clear-deck`, `new`, `choose`, `seen`, `import`, `add-new`, `set-outreach`, `draft`, `change-draft`, `drop-draft` | `undo`, `merge`, `forget`, `lint` |
 
-`kin --help` lists them with their arguments.
+`kin --help` lists them with their arguments. `kin send` is the one that isn't in
+the table: it asks you, in a terminal, so nothing else can call it.
 
 ## The server
 
@@ -253,7 +330,7 @@ empty volume it creates the folder and prints how to add the first token.
 On each computer:
 
 ```
-~/.config/kin/kin.toml     [server] url = "https://…" (and [agent] command, model, own_settings)
+~/.config/kin/kin.toml     [server] url = "https://…" (and [agent] command, model, own_settings; [mail] from, command)
 ~/.config/kin/token        this computer's token, mode 600
 ```
 
@@ -281,9 +358,10 @@ Kin is ever offered on a public hostname.
 for a local folder.
 
 - **Read:** `find_person`, `get_person`, `list_due`, `list_going_quiet`,
-  `search`.
+  `search`, `list_outreach`, `list_drafts`.
 - **Write:** `record`, `add_followup`, `complete_followup`, `set_fact`,
-  `create_person`.
+  `create_person`, `set_outreach`, `write_draft`, `change_draft`, `drop_draft`.
+  Nothing sends, and the instructions tell agents that only you do.
 - **Upkeep:** `undo`, `merge` and `forget` only appear with `--scope upkeep`
   (or `/mcp?scope=upkeep`).
 
@@ -348,7 +426,7 @@ throwaway server, and writes the medians to `results.json`.
 ## The window
 
 `kin` with no arguments opens the window: Today (Owed, Going quiet, To
-review), People, Changes, and a person's page. It is Qt Quick over the same
+review), People, Outreach (with the outbox), Changes, and a person's page. It is Qt Quick over the same
 commands as everything else: `Backend` calls `Dispatch`, so the window works
 the same on a local folder and through a server, and never writes a file
 itself.
@@ -378,6 +456,8 @@ Danish and Arabic were written alongside the window and checked in its looks
 (Arabic reads right to left). The other languages are machine translations,
 made with `scripts/i18n-sync.py` (`pending`, then `translate` per language),
 which checks every placeholder and plural form before it writes a catalog.
+The texts for outreach and e-mail are machine translations in all 49, Danish
+and Arabic too: Claude wrote them in one go, and `pending` checked them.
 A correction from someone who speaks the language is welcome. The catalog
 tests in `kin_tests` fail when a string has no English entry, a catalog
 holds a string Kin no longer has, or a translation drops a placeholder.
@@ -399,10 +479,13 @@ its slashes stay put.
 
 - `core_tests`: front matter, person files, dates, the index, the writer and
   `record`, undo, merge, forget, lint, the private store, settings, the short
-  form, agent jobs, backups and reading vCards.
+  form, agent jobs, outreach, drafts and the message itself, backups and
+  reading vCards.
 - `test_cli.py`: the binary as an agent drives it, including `kin tell` with a
   fake agent (`tests/fake_agent.py`), `kin skill install` in a temporary
-  home, and `tools/measure_agent.py` with the fake agent.
+  home, and `tools/measure_agent.py` with the fake agent. `kin send` runs in a
+  pseudo-terminal with `tests/fake_sendmail.py`, which only writes down what it
+  is given; no test sends a mail.
 - `test_mcp.py`: MCP over stdio.
 - `test_server.py`: `kin serve` over HTTP, tokens, MCP over HTTP, the HTTP
   parser's refusals, forget and backups.
