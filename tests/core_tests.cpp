@@ -1,14 +1,17 @@
 // The core without a window: files, writes, undo, the server's parts.
 // Every person here is made up; every address uses an .example domain.
 #include <QtTest>
+#include <QLockFile>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 
 #include <filesystem>
+#include <thread>
 
 #include "agent.h"
+#include "commands.h"
 #include "dates.h"
 #include "frontmatter.h"
 #include "journal.h"
@@ -965,6 +968,99 @@ private slots:
         qInfo("record() with 300 people: %lld ms", ms);
         QCOMPARE(r.status, QString("applied"));
         QVERIFY2(ms < 100, qPrintable(QString::number(ms)));
+    }
+};
+
+class SameMomentTests : public QObject {
+    Q_OBJECT
+    // Runs the command in a program of its own, as far as Kin can tell: with its own writer on the folder.
+    static CommandResult elsewhere(const Board &b, const QString &command, const QJsonObject &args, const QString &client = "cli") {
+        Writer w(b.dir.path(), "test", b.locks.path());
+        Actor actor;
+        actor.client = client;
+        actor.interactive = client == "cli";
+        Context c{w, actor, kToday};
+        return runCommand(command, args, c);
+    }
+
+private slots:
+    // btrfs can leave a file that is just being replaced out of a listing. Seen
+    // from there Sanne doesn't exist, and a note about her made a second Sanne.
+    void aWriteReadsUnderTheLock() {
+        Board b;
+        const QString file = b.dir.path() + "/people/sanne-bakker.md", aside = b.dir.path() + "/sanne";
+        QLockFile other(FolderLock::path(b.dir.path(), b.locks.path()));   // another write, replacing her file
+        QVERIFY(other.tryLock(0));
+        QVERIFY(QFile::rename(file, aside));
+        CommandResult r;
+        std::thread writing([&] { r = elsewhere(b, "log", {{"person", "Sanne"}, {"what", "Wants 40 seats"}}); });
+        QTest::qSleep(300);
+        const bool back = QFile::rename(aside, file);
+        other.unlock();
+        writing.join();
+        QVERIFY(back);
+        QCOMPARE(r.json["status"].toString(), QString("applied"));
+        QVERIFY(b.read("people/sanne-bakker.md").contains("note: Wants 40 seats "));
+        QCOMPARE(b.peopleFiles().size(), 3);
+    }
+
+    // A forget rewrites the journal, so a line added meanwhile would be gone.
+    void whatWaitsOrIsRefusedIsWrittenUnderTheLockToo() {
+        for (const auto &[command, args, status] : {std::tuple{QString("log"), QJsonObject{{"person", "Nobody Known"}, {"what", "Hello"}}, QString("pending")},
+                                                    {QString("follow-up"), QJsonObject{{"person", "Sanne"}, {"when", "2026-12-01"}, {"what", "Too late"}}, QString("refused")}}) {
+            Board b;
+            QLockFile other(FolderLock::path(b.dir.path(), b.locks.path()));
+            QVERIFY(other.tryLock(0));
+            CommandResult r;
+            std::thread writing([&, command = command, args = args] { r = elsewhere(b, command, args, "claude-code"); });
+            QTest::qSleep(300);
+            const qsizetype early = b.journalLines().size();
+            other.unlock();
+            writing.join();
+            QCOMPARE(r.json["status"].toString(), status);
+            QCOMPARE(early, 0);
+            QCOMPARE(b.journalLines().size(), 1);
+        }
+    }
+
+    // The lock file is found by the cache folder and the path as it was given;
+    // a service, a container or a link can have those different.
+    void everyWayToTheFolderIsOneLock() {
+        Board b;
+        QTemporaryDir links, cache;
+        const QString link = links.path() + "/Kin";
+        QVERIFY(QFile::link(b.dir.path(), link));
+        for (const auto &[folder, locks] : {std::pair{b.dir.path(), cache.path()}, {b.dir.path() + '/', b.locks.path()}, {link, b.locks.path()}}) {
+            Writer other(folder, "test", locks);
+            Result theirs;
+            std::thread writing;
+            const Result ours = b.w().commit(b.w().start("record", Actor{}), [&](Change &c, Writer::Files &files, QString *reason) {
+                PersonText *p = files.open("people/sanne-bakker.md", reason);
+                c.edits << p->addEntry(kToday, "note", "Ours", {});
+                writing = std::thread([&] { theirs = other.setFact("Sanne", "Theirs", folder + locks, said, Actor{}, kToday); });
+                QTest::qSleep(300);
+                return true;
+            });
+            writing.join();
+            QCOMPARE(ours.status, QString("applied"));
+            QCOMPARE(theirs.status, QString("applied"));
+            QVERIFY(b.read("people/sanne-bakker.md").contains(folder + locks));
+        }
+        QCOMPARE(b.read("people/sanne-bakker.md").count("note: Ours"), 3);
+    }
+
+    // The window and the server keep what they read. A file replaced within one
+    // tick of the clock by one of the same size has the same time and size.
+    void aReplacedFileIsReadAgain() {
+        Board b;
+        const QString file = b.dir.path() + "/people/sanne-bakker.md";
+        QCOMPARE(b.w().setFact("Sanne", "Colour", "red", said, Actor{}, kToday).status, QString("applied"));
+        const auto time = std::filesystem::last_write_time(file.toStdString());
+        put(b.dir.path(), "people/new.tmp", b.read("people/sanne-bakker.md").replace("Colour: red", "Colour: tan").toUtf8());
+        std::filesystem::last_write_time((b.dir.path() + "/people/new.tmp").toStdString(), time);
+        std::filesystem::rename((b.dir.path() + "/people/new.tmp").toStdString(), file.toStdString());
+        QVERIFY(!b.w().setFact("Sanne", "Colour", "red", said, Actor{}, kToday).change.isEmpty());
+        QVERIFY(b.read("people/sanne-bakker.md").contains("Colour: tan → red"));
     }
 };
 
@@ -2811,6 +2907,7 @@ int main(int argc, char **argv) {
     { VaultTests t; failed |= QTest::qExec(&t, argc, argv); }
     { WriterTests t; failed |= QTest::qExec(&t, argc, argv); }
     { RecordTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { SameMomentTests t; failed |= QTest::qExec(&t, argc, argv); }
     { UndoTests t; failed |= QTest::qExec(&t, argc, argv); }
     { MergeTests t; failed |= QTest::qExec(&t, argc, argv); }
     { ForgetTests t; failed |= QTest::qExec(&t, argc, argv); }

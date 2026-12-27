@@ -531,7 +531,10 @@ CommandResult runCommand(const QString &name, const QJsonObject &args, Context &
     const auto it = table().find(name);
     if (it == table().end())
         return CommandResult::fail("there is no command \"" + name + "\"");
-    return (*it)(args, context);
+    if (!isWrite(name))
+        return (*it)(args, context);
+    const Writer::Turn turn(context.writer);
+    return turn ? (*it)(args, context) : fromResult(Writer::noTurn());
 }
 
 QJsonObject personJson(const Vault &vault, const Record &r, QDate today) {

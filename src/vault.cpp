@@ -178,7 +178,7 @@ void Vault::refresh() {
     // Plain stat calls rather than QFileInfo: at 20,000 files the
     // QDateTime work alone cost more than reading the directories.
     // Changed files are listed first, then read together, then parsed in order.
-    struct Pending { QString path, name; qint64 modified, size; bool isOrg; };
+    struct Pending { QString path, name; qint64 modified, size; quint64 inode; bool isOrg; };
     QVector<Pending> pending;
     bool changed = false;
     int seen = 0;
@@ -198,12 +198,13 @@ void Vault::refresh() {
             const QString path = sub + '/' + name;
             ++seen;
             auto cached = m_cache.find(path);
-            if (cached != m_cache.end() && cached->record.modified == modified && cached->record.size == st.st_size) {
+            if (cached != m_cache.end() && cached->record.modified == modified && cached->record.size == st.st_size
+                && cached->record.inode == st.st_ino) {
                 cached->pass = pass;
                 continue;
             }
             changed = true;
-            pending << Pending{path, name, modified, st.st_size, sub == "orgs"};
+            pending << Pending{path, name, modified, st.st_size, st.st_ino, sub == "orgs"};
         }
         closedir(dir);
     }
@@ -218,6 +219,7 @@ void Vault::refresh() {
         entry.record.path = path;
         entry.record.modified = pending[i].modified;
         entry.record.size = pending[i].size;
+        entry.record.inode = pending[i].inode;
         entry.record.isOrg = pending[i].isOrg;
         auto problem = [&](const QString &message, int line = 0) { entry.problems << Problem{path, line, message}; };
         if (name.contains(".sync-conflict-") || name.contains("conflicted copy") || name.contains("(conflict")) {

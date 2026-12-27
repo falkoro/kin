@@ -434,7 +434,12 @@ the actor ("claude-code on laptop"), so the journal shows which computer did
 what.
 
 **One writer.** The server applies writes one at a time. In local mode a lock
-file next to the cache does the same for the processes on one computer.
+on the folder does the same for the processes on one computer, and so does a
+lock file in the cache folder, for an older Kin that knows only that one. A
+write takes the lock before it reads anything: on some disks (btrfs) a file
+that is just being replaced is missing from the folder for a moment, and what
+was decided from such a look would be wrong. `tests/stress_writers.py` starts
+many writes at once and counts what got lost.
 
 **HTTP.** The server is a small hand-written HTTP/1.1 parser that takes only
 what Kin needs: a body with exactly one `Content-Length` (no

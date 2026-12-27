@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QLockFile>
 #include <functional>
+#include <memory>
 
 #include "journal.h"
 #include "vault.h"
@@ -27,12 +29,45 @@ struct Result {
     bool ok() const { return status == "applied" || status == "already_recorded"; }
 };
 
+// One write at a time in a folder. Two programs may have another cache folder,
+// or another path to the same folder, and then they don't share a lock file; so
+// the folder itself is locked as well, which is the same one for every program
+// on this computer. The file stays for a Kin that knows only that.
+class FolderLock {
+public:
+    FolderLock(const QString &folder, const QString &lockDirectory);
+    ~FolderLock();
+    bool take(int ms);   // false when another write held the folder all that time
+    static QString path(const QString &folder, const QString &lockDirectory);   // the lock file
+
+private:
+    QString m_folder;
+    QLockFile m_file;
+    int m_open = -1;   // the folder, while it is locked
+};
+
 // Every write goes through here, under one lock, so the window, the CLI, MCP
 // and the server never write over each other.
 class Writer {
 public:
     Writer(const QString &folder, const QString &host, const QString &lockDirectory);
-    static QString lockPath(const QString &folder, const QString &lockDirectory);   // the lock every write takes
+
+    // The lock, for as long as this lives; one inside another is the same one.
+    // A write holds it from before it reads anything (runCommand does that):
+    // without it, a file that is just being replaced can be missing from the
+    // folder, and a note about someone would go to a second person of that name.
+    class Turn {
+    public:
+        explicit Turn(Writer &writer);
+        ~Turn();
+        Q_DISABLE_COPY(Turn)
+        explicit operator bool() const { return bool(m_writer.m_lock); }
+
+    private:
+        Writer &m_writer;
+    };
+    static Result noTurn();   // what a write answers when it got no turn
+
     Vault &vault() { return m_vault; }
     Journal &journal() { return m_journal; }
     QString folder() const { return m_folder; }
@@ -110,7 +145,9 @@ private:
     bool mailSent(const QString &draft) const;   // the journal says this draft went out
     Result found(const QString &who, const Record **record);   // a plain error unless `who` is one record
 
-    QString m_folder, m_lockPath;
+    QString m_folder, m_lockDirectory;
+    std::unique_ptr<FolderLock> m_lock;   // while a write has its turn
+    int m_turns = 0;
     Vault m_vault;
     Journal m_journal;
 };

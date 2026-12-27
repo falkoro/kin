@@ -212,7 +212,7 @@ This does three things:
 
 Leave `[server]` out of `kin.toml` and Kin reads and writes `~/Kin` on this
 computer (or the folder in `KIN_DIR`). The first write creates it. Every
-command, the window and `kin skill install` work the same way. A lock file
+command, the window and `kin skill install` work the same way. A lock
 makes processes on one computer write one at a time.
 
 The folder is plain files, so your usual backup covers it.
