@@ -1,5 +1,7 @@
 #include "lint.h"
 
+#include "outbound.h"
+
 #include <QFile>
 
 #include <algorithm>
@@ -58,6 +60,15 @@ QVector<Finding> findings(Vault &vault) {
             out << Finding{{r.path, 0, "no \"## " + heading + "\" heading"}, Finding::Heading};
         if (!r.org.isEmpty() && !vault.orgOf(r))
             out << Finding{{r.path, 0, "the org \"" + r.org + "\" isn't in Kin"}, Finding::None};
+    }
+
+    QVector<Problem> unreadable;
+    const QVector<Draft> drafts = readDrafts(vault.folder(), &unreadable);
+    for (const Problem &p : unreadable)
+        out << Finding{p, Finding::None};
+    for (const Draft &d : drafts) {
+        if (!vault.byId(d.person))
+            out << Finding{{d.path, 0, "a draft to \"" + d.person + "\", who isn't in Kin"}, Finding::None};
     }
 
     // Likely duplicates: the same folded name or a shared email, unless either

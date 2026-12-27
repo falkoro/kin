@@ -58,6 +58,18 @@ public:
     // Each item keeps its ref, so running it again adds only what is new.
     Result importRecords(const QVector<QJsonObject> &items, const QString &title, const QString &file, const Actor &, QDate today);
 
+    // Outreach and the outbox (outbound.cpp). A draft waits in drafts/ until the
+    // owner sends it from their own computer; the writer only keeps the books:
+    // startMail before the mail program runs, endMail when it is known, or
+    // settled by the owner, what came of it: sent, not_sent or unsure.
+    Result setOutreach(const QString &who, const QString &status, const Actor &);   // "none" takes them off the list
+    Result writeDraft(const QString &who, const QString &to, const QString &subject, const QString &text, const Source &, const Actor &);
+    Result changeDraft(const QString &draft, const QJsonObject &changes, const Source &, const Actor &);   // to, subject, text
+    Result dropDraft(const QString &draft, const Actor &);
+    Result startMail(const QString &draft, const QString &version, const QString &messageId, const Actor &);
+    Result endMail(const QString &draft, const QString &messageId, const QString &outcome, const QString &why, bool settle,
+                   const Actor &, QDate today);
+
     // edit -1 = the whole change; change "" = the latest applied change that isn't undone.
     Result undo(const QString &change, int edit, const Actor &, bool restoreAnyway = false);
 
@@ -69,7 +81,7 @@ public:
         QString folder;
         QMap<QString, PersonText> texts;    // by path relative to the folder; a QMap so pointers survive inserts
         QHash<QString, QString> original;   // what each held when loaded
-        QSet<QString> created, removed, refused;   // refused: paths outside people/ and orgs/
+        QSet<QString> created, removed, refused;   // refused: paths outside people/, orgs/ and drafts/
         static bool allowed(const QString &path);
         PersonText *open(const QString &path, QString *error);   // nullptr when it can't be read
         PersonText &create(const QString &path, const QString &text);
@@ -83,6 +95,7 @@ public:
 
 private:
     Result recordImpl(QJsonObject payload, Actor actor, QDate today, const QString &resolves);
+    bool mailSent(const QString &draft) const;   // the journal says this draft went out
     Result found(const QString &who, const Record **record);   // a plain error unless `who` is one record
 
     QString m_folder, m_lockPath;

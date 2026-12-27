@@ -11,6 +11,7 @@
 
 #include "dates.h"
 #include "frontmatter.h"
+#include "outbound.h"
 
 namespace {
 
@@ -93,11 +94,11 @@ QJsonArray candidatesJson(const QVector<Candidate> &candidates, const Vault &vau
     return out;
 }
 
-// Kin writes only people/<name>.md and orgs/<name>.md. Paths also come from
+// Kin writes only people/<name>.md, orgs/<name>.md and drafts/<id>.md. Paths also come from
 // the journal (undo), which a synced folder may have received from elsewhere,
 // so every file access checks the path first.
 bool Writer::Files::allowed(const QString &path) {
-    static const QRegularExpression shape("^(people|orgs)/[^/\\\\]+\\.md$");
+    static const QRegularExpression shape("^(people|orgs|drafts)/[^/\\\\]+\\.md$");
     return shape.match(path).hasMatch() && !path.contains("..") && !QFileInfo(path).fileName().startsWith('.');
 }
 
@@ -426,6 +427,15 @@ PersonText *openRecord(Vault &vault, Writer::Files &files, const QString &id, co
     }
     *path = r->path;
     return files.open(r->path, reason);
+}
+
+// Whether a mail from them on `date` answers the outreach: they were contacted,
+// and no later mail went out since (an old mail logged afterwards is no reply).
+bool isReply(const PersonText &p, QDate date) {
+    if (outreachStatus(p.frontMatter().scalar("outreach")) != "contacted")
+        return false;
+    const QVector<Entry> timeline = p.timeline();
+    return std::none_of(timeline.begin(), timeline.end(), [&](const Entry &e) { return e.type == "mail out" && e.date > date; });
 }
 
 std::optional<Task> taskAt(const PersonText &p, int line) {
@@ -767,6 +777,12 @@ Result Writer::recordImpl(QJsonObject payload, Actor actor, QDate today, const Q
         QStringList echo{entry ? entryPhrase(entry->type, name) : name};
         if (entry)
             c.edits << at(p->addEntry(entry->date, entry->type, entry->text, via), path, id);
+        if (entry && entry->type == "mail in" && isReply(*p, entry->date)) {
+            Edit e = at(p->setKey("outreach", "replied"), path, id);
+            e.kind = "outreach";
+            c.edits << e;
+            echo << "outreach: replied";
+        }
         for (const Followup &f : followups) {
             c.edits << at(p->addTask(f.due, f.text, via), path, id);
             echo << "follow-up " + inWords(f.due);
@@ -1075,9 +1091,22 @@ Result Writer::undo(const QString &changeId, int edit, const Actor &actor, bool 
     std::optional<Change> target;
     if (changeId.isEmpty()) {
         const QVector<Change> all = m_journal.all();
-        for (auto it = all.crbegin(); it != all.crend() && !target; ++it) {
-            if (it->status == "applied" && !it->edits.isEmpty() && it->op != "undo" && it->op != "forget" && !m_journal.undone(it->id))
+        for (auto it = all.crbegin(); it != all.crend(); ++it) {
+            const bool keepsBooks = it->op == "mail_started" || it->op == "mail_not_sent" || it->op == "mail_unsure";
+            if (it->status != "applied" || it->edits.isEmpty() || it->op == "undo" || it->op == "forget" || keepsBooks || m_journal.undone(it->id))
+                continue;
+            if (!target)
                 target = *it;
+            if (target->op != "mail_sent")
+                break;
+            // The latest change is a mail that went: say so, and name the one before it.
+            const bool sentDraft = std::all_of(it->edits.begin(), it->edits.end(), [&](const Edit &e) {
+                return e.file.startsWith("drafts/") && mailSent(QFileInfo(e.file).completeBaseName());
+            });
+            if (it->op != "mail_sent" && !sentDraft)
+                return refuse("undo", {{"change", target->id}, {"who", target->subject()}},
+                              "A sent mail can't be unsent, so its line stays: " + target->echo + ". To undo the change before it: kin undo "
+                                  + it->id + ".", {}, actor);
         }
         if (!target)
             return {"error", {}, {}, "nothing to undo", {}, {}, {}};
@@ -1091,6 +1120,11 @@ Result Writer::undo(const QString &changeId, int edit, const Actor &actor, bool 
         return {"error", {}, {}, "change " + target->id + " wrote nothing to undo", {}, {}, {}};
     if (target->op == "forget")
         return {"error", {}, {}, "a forget can't be undone", {}, {}, {}};
+    if (target->op == "mail_sent")
+        return refuse("undo", {{"change", target->id}, {"who", target->subject()}},
+                      "A sent mail can't be unsent, so its line stays: " + target->echo + ".", {}, actor);
+    if (target->op.startsWith("mail_"))
+        return {"error", {}, {}, "change " + target->id + " is Kin's own note about sending a mail; there is nothing to undo", {}, {}, {}};
     if (edit >= target->edits.size())
         return {"error", {}, {}, QString("change %1 has %2 edits").arg(target->id).arg(target->edits.size()), {}, {}, {}};
     if (m_journal.undone(target->id, edit))
@@ -1106,8 +1140,28 @@ Result Writer::undo(const QString &changeId, int edit, const Actor &actor, bool 
         change.undoEdits = {edit};
     return commit(change, [&](Change &c, Files &files, QString *reason) {
         QJsonArray conflicts;
+        // Undo never brings a mail that went back to the outbox, nor touches
+        // one while it is being sent.
+        qsizetype gone = 0;
+        for (const Edit &e : target->edits) {
+            if (!e.file.startsWith("drafts/"))
+                continue;
+            QString ignored;
+            PersonText *p = files.exists(e.file) ? files.open(e.file, &ignored) : nullptr;
+            if (p && !draftFrom(e.file, *p).state.isEmpty()) {
+                *reason = "Not undone: that draft is being sent, or Kin isn't sure whether it was. Settle that first.";
+                return false;
+            }
+            gone += mailSent(QFileInfo(e.file).completeBaseName());
+        }
+        if (gone && gone == target->edits.size()) {
+            *reason = "Not undone: that mail was sent, and a sent mail can't be unsent.";
+            return false;
+        }
         for (auto i = indices.crbegin(); i != indices.crend(); ++i) {
             const Edit &e = target->edits[*i];
+            if (e.file.startsWith("drafts/") && mailSent(QFileInfo(e.file).completeBaseName()))
+                continue;
             QString path = e.file;
             if (e.line != "file" && !files.exists(path)) {
                 if (const Record *r = m_vault.byId(e.subject))
@@ -1274,6 +1328,22 @@ Result Writer::merge(const QString &keepWho, const QString &goneWho, const Actor
             if (kf.scalar(key).trimmed().isEmpty() && !gf.scalar(key).trimmed().isEmpty())
                 pk->setKey(key, gf.scalar(key).trimmed());
         }
+        // Whoever got furthest decides, so a "not interested" on either stays.
+        // One Kin can't read might be a no, so it stays too.
+        const auto rank = [](const QString &status) {
+            const qsizetype i = outreachStatuses().indexOf(status);
+            return status.isEmpty() ? -1 : i < 0 ? outreachStatuses().size() : i;
+        };
+        if (rank(gone->outreach) > rank(keep->outreach))
+            pk->setKey("outreach", gone->outreach);
+        for (const Draft &d : readDrafts(m_folder)) {
+            if (d.person != goneId)
+                continue;
+            PersonText *p = files.open(d.path, reason);
+            if (!p)
+                return false;
+            p->setKey("person", keepId);
+        }
         QStringList distinct = join(kf.list("distinct_from"), gf.list("distinct_from"));
         distinct.removeAll(goneId);
         distinct.removeAll(keepId);
@@ -1315,7 +1385,7 @@ Result Writer::merge(const QString &keepWho, const QString &goneWho, const Actor
         for (auto it = files.texts.cbegin(); it != files.texts.cend(); ++it) {
             if (it.key() != gone->path && it->text() != files.original.value(it.key())) {
                 const Record *owner = m_vault.byPath(it.key());
-                c.edits << Edit{it.key(), owner ? owner->id : QString(), "file", "merge", files.original.value(it.key()), it->text()};
+                c.edits << Edit{it.key(), owner ? owner->id : it.key().startsWith("drafts/") ? keepId : QString(), "file", "merge", files.original.value(it.key()), it->text()};
             }
         }
         files.remove(gone->path);
@@ -1344,6 +1414,10 @@ Result Writer::forget(const QString &who, const Actor &actor, bool backups, QDat
         if (!m_journal.scrub(id, names, reason))
             return false;
         files.remove(now->path);
+        for (const Draft &d : readDrafts(m_folder)) {
+            if (d.person == id)
+                files.remove(d.path);
+        }
         c.echo = "Forgot a person";
         return true;
     });

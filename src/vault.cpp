@@ -274,6 +274,8 @@ void Vault::refresh() {
         r.distinctFrom = fm.list("distinct_from");
         r.importRef = fm.scalar("import_ref").trimmed();
         r.pausedUntil = QDate::fromString(fm.scalar("rhythm_paused_until"), Qt::ISODate);
+        const QString outreach = fm.scalar("outreach").trimmed();
+        r.outreach = outreachStatus(outreach).isEmpty() ? outreach : outreachStatus(outreach);
         r.next = person.next();
         r.facts = person.facts();
         r.timeline = person.timeline();
@@ -286,6 +288,8 @@ void Vault::refresh() {
         }
         if (!r.rhythm.isEmpty() && !rhythmValid(r.rhythm))
             problem("rhythm \"" + r.rhythm + "\" can't be read (try 3w, 1m or monthly)", fm.spans.value("rhythm").first + 1);
+        if (!r.outreach.isEmpty() && !outreachStatuses().contains(r.outreach))
+            problem("outreach \"" + r.outreach + "\" can't be read (" + outreachStatuses().join(", ") + ")", fm.spans.value("outreach").first + 1);
         entry.ok = true;
         m_cache.insert(path, entry);
     }

@@ -27,6 +27,11 @@ enum class Section { None, Next, Facts, Timeline, Notes, Other };
 const QStringList &entryTypes();
 bool isTwoWay(const QString &type);
 
+// Where someone stands in outreach, the `outreach` key: to contact, contacted,
+// replied, not interested. In that order, which is also how they progress.
+const QStringList &outreachStatuses();
+QString outreachStatus(const QString &text);   // "Not-interested" → "not interested"; "" when it isn't one
+
 // A person's (or an org's) file as lines. Every patch changes or adds exactly
 // the lines it means to and returns them as an Edit; everything else, front
 // matter included, stays byte for byte. Nothing is ever written at or below

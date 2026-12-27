@@ -14,7 +14,8 @@ struct Change {
     QString id;                    // "c-20261214-091203-a1b2"
     QDateTime at;
     QString host, actor, op;       // op: record, add_followup, complete_followup, set_fact, create_person, snooze,
-                                   // not_now, drop_rhythm, clear_deck, resolve, undo, merge, forget, lint_fix, import, import_records, seen
+                                   // not_now, drop_rhythm, clear_deck, resolve, undo, merge, forget, lint_fix, import, import_records, seen,
+                                   // set_outreach, draft, change_draft, drop_draft, mail_started, mail_sent, mail_not_sent, mail_unsure
     QString status;                // applied | pending | refused | failed
     Source source;
     QJsonObject call;
