@@ -146,8 +146,9 @@ bin/build
 cmake --install build --prefix ~/.local
 ```
 
-This installs `kin` to `~/.local/bin`, and a desktop entry and icon so Kin
-shows in your launcher. Run `kin` with no arguments to open the window.
+This installs `kin` to `~/.local/bin` (with `kin-graph`, for
+[Microsoft 365](#send-through-microsoft-365), next to it), and a desktop entry and
+icon so Kin shows in your launcher. Run `kin` with no arguments to open the window.
 
 ### Settings
 
@@ -471,6 +472,159 @@ command = "msmtp"
 one address, and starts the program directly, never through a shell. With a
 server this is still a setting of your own computer: the server never sends.
 
+### Send through Microsoft 365
+
+Many organizations have turned off SMTP sign-in. `kin-graph`, installed next to
+`kin`, takes msmtp's place there: it hands each mail to Microsoft Graph, which
+also puts it in Sent Items. It signs in as an app of its own, without a browser
+and without you, so it also works on a computer with no screen. It needs a work
+or school account and, once, someone with two roles in Entra ID: Cloud Application
+Administrator for steps 1 and 2, and Exchange Administrator for step 3. Personal
+outlook.com accounts and the national clouds don't work with it.
+
+An assistant can do steps 1 to 6 with you. Step 7 is yours. The addresses and
+ids below are made up.
+
+**1. Register the app.** In the [Entra admin center](https://entra.microsoft.com),
+open App registrations → New registration. Name it `Kin`, keep it to this
+organization only, and leave the redirect URI empty. From its Overview, note the
+**Application (client) ID** and the **Directory (tenant) ID**. Under API
+permissions, remove `User.Read` and add nothing: `Mail.Send` granted here would
+let the app send as *everyone* in the organization. Step 3 grants it for your
+mailbox alone.
+
+**2. Give it a certificate.** On the computer that sends, make it in a new folder
+that only you can open:
+
+```sh
+mkdir -p ~/.config/kin && mkdir -m 700 ~/.config/kin/new &&
+(umask 077; cd ~/.config/kin/new && openssl req -x509 -newkey rsa:3072 -nodes -days 365 -subj /CN=kin-graph -keyout graph.pem -out graph.crt && cat graph.crt >> graph.pem)
+```
+
+Upload `new/graph.crt`, never `graph.pem`, under Certificates & secrets →
+Certificates. `graph.pem` holds the private key: it stays on this computer, mode
+600. Then put both in their place:
+
+```sh
+cd ~/.config/kin && mv new/graph.pem new/graph.crt . && rmdir new
+```
+
+If there was a `graph.pem` already, this replaces it, and it stays in use until
+then. Make sure first that nothing but Kin uses it. Once step 6 works, delete the
+old certificate in Entra ID. The same steps renew it, once a year. If
+`mkdir` says that `new` exists, an earlier try stopped halfway: look what is in it
+before you remove it.
+
+A client secret works too. Make one under Client secrets, run this, paste its
+**Value**, and press Enter and Ctrl+D. Don't paste it into a chat with an
+assistant.
+
+```sh
+mkdir -p ~/.config/kin && mkdir -m 700 ~/.config/kin/new &&
+(umask 077; cat > ~/.config/kin/new/graph-secret) &&
+cd ~/.config/kin && mv new/graph-secret . && rmdir new
+```
+
+If kin-graph ever says that one of these files isn't closed to everyone else,
+someone may have read it: make a new one instead of only running `chmod`.
+
+**3. Let it send as chosen mailboxes only.** This is Exchange Online's
+[RBAC for Applications](https://learn.microsoft.com/exchange/permissions-exo/application-rbac),
+which replaced application access policies. From Entra's **Enterprise
+applications** page for `Kin`, take the **Object ID**; the one under App
+registrations is another and doesn't work. Then, in PowerShell 7 (any computer,
+`Install-Module ExchangeOnlineManagement` first):
+
+```powershell
+Connect-ExchangeOnline -Device
+New-ServicePrincipal -AppId 00000000-aaaa-bbbb-cccc-000000000001 -ObjectId 00000000-aaaa-bbbb-cccc-000000000002 -DisplayName "Kin"
+New-ManagementScope -Name "Kin senders" -RecipientRestrictionFilter "UserPrincipalName -eq 'robin@mail.example'"
+New-ManagementRoleAssignment -Name "Kin sends" -App 00000000-aaaa-bbbb-cccc-000000000001 -Role "Application Mail.Send" -CustomResourceScope "Kin senders"
+```
+
+If Exchange says to run `Enable-OrganizationCustomization` first, as it can in a
+small or new organization, stop there. That command changes the whole
+organization, so it is up to the organization's administrator; an assistant asks
+first and never runs it on its own. It is needed once. After it, repeat the
+command that failed.
+
+For a second mailbox, add `-or UserPrincipalName -eq 'sales@mail.example'` to the
+filter. Test it with your mailbox, and with a colleague's:
+
+```powershell
+Test-ServicePrincipalAuthorization -Identity 00000000-aaaa-bbbb-cccc-000000000001 -Resource robin@mail.example | Format-Table
+```
+
+`InScope` must be True for yours and False for the other. The test doesn't see
+what was granted in Entra ID, which adds to this, so check that API permissions
+is still empty. A change takes 30 minutes to 2 hours to work.
+
+**4. Tell kin-graph.** In `~/.config/kin/graph.toml`:
+
+```toml
+[graph]
+tenant = "00000000-aaaa-bbbb-cccc-000000000003"    # Directory (tenant) ID
+client = "00000000-aaaa-bbbb-cccc-000000000001"    # Application (client) ID
+senders = "robin@mail.example"                     # more than one: "a@mail.example, b@mail.example"
+certificate = "graph.pem"                          # next to this file, or a full path
+```
+
+With a client secret, `secret_file = "graph-secret"` takes the place of
+`certificate`. Or `secret_command = "secret-tool lookup kin graph"`: a command
+that prints the secret, from a password manager or a key vault, without asking
+you anything. It isn't run through a shell. A file with a key or a secret must be
+yours and mode 600, or kin-graph refuses it.
+
+A sender is the name the mailbox signs in with (its user principal name), which
+must also be the address it sends from.
+
+**5. Tell Kin.** In `~/.config/kin/kin.toml`:
+
+```toml
+[mail]
+from = "Robin Example <robin@mail.example>"
+command = "kin-graph"
+```
+
+Kin has one sender per computer. If `~/.local/bin` isn't on your desktop's
+`PATH`, write the full path of `kin-graph`.
+
+**6. Check it.** `kin-graph --check` reads the settings, signs in and sends
+nothing. It says when `Mail.Send` was granted for everyone after all. It can't see
+whether the mailbox exists or whether the app may send as it: `Mail.Send` has no
+way to ask that. Only a mail shows it.
+
+**7. Send yourself a mail,** at a terminal:
+
+```sh
+kin new "Robin Test" --email robin@mail.example
+kin draft "Robin Test" --subject "A test from Kin" "Did this arrive?"
+kin outbox           # shows the draft's id
+kin send d-7f3k      # that id
+```
+
+It should be in your inbox and in Sent Items. If Kin says it isn't sent, it also
+says what to do, and you can send it again. `kin forget "Robin Test" --yes`
+cleans up.
+
+**If Kin isn't sure a mail was sent,** wait a few minutes, then look in Sent Items
+and also in Drafts. Microsoft takes a mail in first, keeps it in Drafts, and moves
+it to Sent Items once it is on its way. In either folder, it was accepted: answer
+`sent`, and don't send it again, also not from Drafts. Only when it is in neither
+after a few minutes, answer `not sent`.
+
+**To withdraw access,** delete the app registration in Entra ID: that also takes
+away what it may do in Exchange. To replace a lost computer's certificate or
+secret only, delete that one under Certificates & secrets. A sign-in from before
+that can still work for an hour or so. Then remove `graph.toml`, `graph.pem` and
+`graph-secret`, and `command` from `kin.toml`. `Remove-ManagementScope "Kin
+senders"` tidies up Exchange.
+
+**The limit.** Whatever can read the certificate's key or the secret, or can run
+`secret_command`, can send as these mailboxes without Kin, from any computer, and
+without you confirming anything. That includes an agent with your shell. Give the
+app no more mailboxes than you send from.
+
 ### Send one
 
 1. Someone writes a draft: `w` in the window, `kin draft`, or an agent. It goes
@@ -489,8 +643,9 @@ and they are no longer going quiet. Undo can't unsend a mail, and says so.
 - **Kin isn't sure.** When the computer or the mail program stops halfway, or
   the program ends with an error that doesn't rule out that the mail went, the
   draft is marked unsure and can't be sent again until you say what happened.
-  Look in your Sent folder, then press Shift+S or run `kin send` again to
-  answer. Some providers don't put mail sent this way in Sent; msmtp's own log
+  Look in your Sent folder (with Microsoft 365, after a few minutes, and
+  [in Drafts too](#send-through-microsoft-365)), then press Shift+S or run
+  `kin send` again to answer. Some providers don't put mail sent this way in Sent; msmtp's own log
   (`logfile`) also tells you.
 - **Not interested.** Someone with that status can't be mailed until you change
   it. An agent may set it, but only you can take it back.
@@ -509,7 +664,7 @@ Claude Code (it sets `CLAUDECODE=1`), and any program that sets `KIN_ACTOR` to a
 name other than `cli` or `window`. `kin send`, and a window they opened, refuse
 those, and they can't take back a "not interested". Any other agent with a
 terminal looks like you, and one that wants to can pretend to be you or run
-msmtp itself. Kin can't stop that; what your agent may run is up to the agent's
+msmtp or kin-graph itself. Kin can't stop that; what your agent may run is up to the agent's
 own permissions.
 
 ## Privacy

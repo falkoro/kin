@@ -1,6 +1,10 @@
 // The core without a window: files, writes, undo, the server's parts.
 // Every person here is made up; every address uses an .example domain.
 #include <QtTest>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 
 #include <filesystem>
 
@@ -10,6 +14,7 @@
 #include "journal.h"
 #include "lint.h"
 #include "mail.h"
+#include "onceonly.h"
 #include "outbound.h"
 #include "privatestore.h"
 #include "server.h"
@@ -2252,6 +2257,46 @@ private slots:
     }
 };
 
+// What keeps kin-graph from mailing someone twice. Which requests Qt sends
+// again differs per version, but a PUT it always does, so that is the proof
+// that this server provokes it and that OnceOnly stops it.
+class OnceOnlyTests : public QObject {
+    Q_OBJECT
+private slots:
+    void onceOnlyIsNeverSentAgain() {
+        const QByteArray bytes(100000, 'x');
+        int arrived = 0;
+        QTcpServer server;   // takes a whole request, then hangs up without a word
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *peer = server.nextPendingConnection();
+            connect(peer, &QTcpSocket::readyRead, peer, [&, peer, got = QByteArray()]() mutable {
+                got += peer->readAll();
+                if (const qsizetype body = got.indexOf("\r\n\r\n"); body >= 0 && got.size() - body - 4 == bytes.size()) {
+                    ++arrived;
+                    peer->close();
+                }
+            });
+        });
+        const auto put = [&](QIODevice *once) {
+            QNetworkAccessManager net;
+            QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1/").arg(server.serverPort())));
+            request.setHeader(QNetworkRequest::ContentTypeHeader, "text/plain");
+            request.setHeader(QNetworkRequest::ContentLengthHeader, bytes.size());
+            request.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, once != nullptr);
+            arrived = 0;
+            QNetworkReply *reply = once ? net.put(request, once) : net.put(request, bytes);
+            const bool ended = QTest::qWaitFor([&] { return reply->isFinished(); }, 10000);
+            return ended && reply->error() != QNetworkReply::NoError ? arrived : -1;
+        };
+        QVERIFY(put(nullptr) > 1);
+        OnceOnly once(bytes);
+        QVERIFY(!once.taken());
+        QCOMPARE(put(&once), 1);
+        QVERIFY(once.taken());
+    }
+};
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     int failed = 0;
@@ -2272,6 +2317,7 @@ int main(int argc, char **argv) {
     { OutboundTests t; failed |= QTest::qExec(&t, argc, argv); }
     { BackupTests t; failed |= QTest::qExec(&t, argc, argv); }
     { VcardTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { OnceOnlyTests t; failed |= QTest::qExec(&t, argc, argv); }
     return failed;
 }
 

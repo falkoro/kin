@@ -24,7 +24,7 @@ endif()
 # window, the commands, the server and the tests. A new core file needs no line here.
 set(kin_window_names backend portalfilepicker theme translator)
 file(GLOB kin_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
-list(REMOVE_ITEM kin_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
+list(REMOVE_ITEM kin_sources ${CMAKE_SOURCE_DIR}/src/main.cpp ${CMAKE_SOURCE_DIR}/src/kingraph.cpp)
 set(kin_window_sources)
 foreach(name IN LISTS kin_window_names)
   list(APPEND kin_window_sources ${CMAKE_SOURCE_DIR}/src/${name}.cpp ${CMAKE_SOURCE_DIR}/src/${name}.h)
@@ -49,7 +49,17 @@ else()
   target_link_libraries(kin PRIVATE kin_core)
 endif()
 
+# The program that sends through Microsoft Graph, for [mail] command.
+add_executable(kin-graph src/kingraph.cpp)
+target_link_libraries(kin-graph PRIVATE kin_core)
+
 if(BUILD_TESTING)
+  # The same program with a fake Graph on this computer; never installed.
+  add_executable(kin-graph-test src/kingraph.cpp)
+  target_link_libraries(kin-graph-test PRIVATE kin_core)
+  target_compile_definitions(kin-graph-test PRIVATE KIN_GRAPH_TEST)
+  add_library(slow_lookup MODULE tests/slow_lookup.cpp)
+
   # The core without a window: files, writes, undo, the server's parts.
   add_executable(core_tests tests/core_tests.cpp)
   target_link_libraries(core_tests PRIVATE kin_core Qt6::Test)
@@ -79,7 +89,7 @@ endif()
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
-install(TARGETS kin RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS kin kin-graph RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(KIN_WINDOW)
   install(FILES share/kin.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
   install(FILES share/kin.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
