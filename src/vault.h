@@ -21,6 +21,7 @@ struct Record {   // a person or an org
     QStringList foldedNames;            // name then aliases, folded once at load for matching
     QVector<QStringList> nameWords;     // the words of each, folded
     qint64 modified = 0, size = 0;      // the file's time in nanoseconds, and its size, as last read
+    quint64 inode = 0;                  // and its number: a file replaced within one tick of the clock can have both the same
 };
 
 struct Problem { QString file; int line = 0; QString message; };
@@ -36,8 +37,8 @@ struct Quiet { const Record *person = nullptr; Entry last; std::optional<Entry> 
 struct Hit   { const Record *record = nullptr; QString line; };
 
 // The folder in memory. There is no index file: the folder is read at start,
-// and each refresh() re-reads only the files whose time or size changed, which
-// costs about a stat per file, so callers refresh before every request.
+// and each refresh() re-reads only the files whose time, size or inode changed,
+// which costs about a stat per file, so callers refresh before every request.
 class Vault {
 public:
     explicit Vault(const QString &folder);

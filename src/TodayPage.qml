@@ -25,7 +25,7 @@ Item {
             w = Math.max(w, whenFont.advanceWidth(Words.since(q.days_since, translator.language)));
         return Math.max(116, Math.min(220, Math.ceil(w) + 14));
     }
-    Label { id: whenProbe; visible: false; font.pixelSize: theme.textSize + 2 }
+    PlainLabel { id: whenProbe; visible: false; font.pixelSize: theme.textSize + 2 }
     FontMetrics { id: whenFont; font: whenProbe.font }
     property int sel: 0
     property bool inReview: false
@@ -178,7 +178,7 @@ Item {
                     Layout.topMargin: 24
                     Layout.leftMargin: 12
                     spacing: 12
-                    Label {
+                    PlainLabel {
                         horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
                         text: qsTr("Tell Kin about someone, like: Sanne: coffee. Or ask your agent.")
@@ -186,7 +186,7 @@ Item {
                         font.pixelSize: theme.textSize + 6
                         wrapMode: Text.Wrap
                     }
-                    Label {
+                    PlainLabel {
                         horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
                         text: qsTr("Kin keeps everything in plain files in %1. A sentence the short form doesn't cover goes to %2, which reads what it needs from your records; that goes to its model provider.").arg(Words.ltr(backend.where)).arg(backend.agentName)
@@ -203,7 +203,7 @@ Item {
                     detail: backend.owed.length ? qsTr("%Ln, oldest first", "", backend.owed.length) : ""
                     hints: [["d", qsTr("done")], ["s", qsTr("snooze")], ["↵", qsTr("open")]]
                 }
-                Label {
+                PlainLabel {
                     objectName: "owedEmpty"
                     visible: !backend.firstRun && backend.owed.length === 0
                     Layout.leftMargin: 12
@@ -235,10 +235,9 @@ Item {
                     Layout.preferredHeight: 44
                     Layout.leftMargin: 30
                     Layout.rightMargin: 12
-                    Label {
+                    PlainLabel {
                         horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
-                        textFormat: Text.PlainText
                         text: {
                             const rest = backend.owed.slice(5);
                             const names = [...new Set(rest.map(o => o.person.name))].slice(0, 2);
@@ -269,7 +268,7 @@ Item {
                     detail: backend.quiet.length ? qsTr("%Ln past their rhythm, furthest past first", "", backend.quiet.length) : ""
                     hints: [["n", qsTr("not now")], ["r", qsTr("drop rhythm")], ["↵", qsTr("open")]]
                 }
-                Label {
+                PlainLabel {
                     objectName: "quietEmpty"
                     visible: !backend.firstRun && backend.quiet.length === 0
                     Layout.leftMargin: 12
@@ -318,13 +317,13 @@ Item {
                 RowLayout {
                     Layout.preferredHeight: 44
                     spacing: 12
-                    Label {
+                    PlainLabel {
                         text: qsTr("To review")
                         font.bold: true
                         font.pixelSize: theme.textSize + 3
                         color: theme.bright
                     }
-                    Label {
+                    PlainLabel {
                         visible: backend.seenAt !== ""
                         text: qsTr("since you looked, %1").arg(Words.when(backend.seenAt, backend.today, translator.language))
                         color: theme.secondary
@@ -361,7 +360,7 @@ Item {
                         width: parent.width
                         spacing: 28
 
-                        Label {
+                        PlainLabel {
                             objectName: "reviewEmpty"
                             visible: backend.review.length === 0
                             text: qsTr("Nothing new since you looked.")
@@ -388,7 +387,7 @@ Item {
                             }
                         }
                     }
-                    Label {
+                    PlainLabel {
                         id: moreLine
                         objectName: "reviewMore"
                         visible: reviewList.hidden > 0
@@ -406,7 +405,7 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 20
-                    Label {
+                    PlainLabel {
                         horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
                         text: {
@@ -446,7 +445,7 @@ Item {
             spacing: 14
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-            Label {
+            PlainLabel {
                 text: qsTr("Clear the deck")
                 font.bold: true
                 font.pixelSize: theme.textSize + 4

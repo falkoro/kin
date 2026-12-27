@@ -4,6 +4,11 @@
 // binding passes translator.language along, so it is worked out again when
 // the language changes.
 
+// Text for a label whose HTML is Kin's own.
+function escaped(text) {
+    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 function parse(iso) {
     if (!iso)
         return null;

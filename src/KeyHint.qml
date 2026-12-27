@@ -7,13 +7,13 @@ Row {
     property string word
     spacing: 5
 
-    Label {
+    PlainLabel {
         text: parent.key
         color: theme.accentText
         font.bold: true
         font.pixelSize: theme.textSize + 1
     }
-    Label {
+    PlainLabel {
         text: parent.word
         color: theme.secondary
         font.pixelSize: theme.textSize + 1

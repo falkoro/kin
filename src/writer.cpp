@@ -3,11 +3,17 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QDeadlineTimer>
 #include <QFileInfo>
-#include <QLockFile>
 #include <QRandomGenerator>
 #include <QSaveFile>
 #include <QStringDecoder>
+#include <QThread>
+
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 #include "dates.h"
 #include "frontmatter.h"
@@ -162,12 +168,60 @@ bool Writer::Files::exists(const QString &path) const {
     return texts.contains(path) || QFileInfo::exists(folder + '/' + path);
 }
 
-Writer::Writer(const QString &folder, const QString &host, const QString &lockDirectory)
-    : m_folder(folder), m_lockPath(lockPath(folder, lockDirectory)), m_vault(folder), m_journal(folder, host) {
+FolderLock::FolderLock(const QString &folder, const QString &lockDirectory)
+    : m_folder(folder), m_file(path(folder, lockDirectory)) {
     QDir().mkpath(lockDirectory);
 }
 
-QString Writer::lockPath(const QString &folder, const QString &lockDirectory) {
+FolderLock::~FolderLock() {
+    if (m_open >= 0)
+        ::close(m_open);
+}
+
+bool FolderLock::take(int ms) {
+    const QDeadlineTimer end(ms);
+    // A try at a time: left to itself, QLockFile sleeps twice as long after each
+    // one, and in a burst of writes it sleeps through every chance it has.
+    while (!m_file.tryLock(0)) {
+        if (end.hasExpired() || m_file.error() != QLockFile::LockFailedError)
+            return false;
+        QThread::msleep(10);
+    }
+    QDir().mkpath(m_folder);
+    m_open = ::open(QFile::encodeName(m_folder).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    while (m_open >= 0 && ::flock(m_open, LOCK_EX | LOCK_NB) != 0) {
+        if (errno == EINTR)
+            continue;
+        if (errno != EWOULDBLOCK)
+            break;   // this disk can't lock a folder; the file is all there is
+        if (end.hasExpired())
+            return false;
+        QThread::msleep(10);
+    }
+    return true;
+}
+
+Writer::Writer(const QString &folder, const QString &host, const QString &lockDirectory)
+    : m_folder(folder), m_lockDirectory(lockDirectory), m_vault(folder), m_journal(folder, host) {}
+
+Writer::Turn::Turn(Writer &writer) : m_writer(writer) {
+    if (writer.m_turns++ > 0)
+        return;
+    writer.m_lock = std::make_unique<FolderLock>(writer.m_folder, writer.m_lockDirectory);
+    if (!writer.m_lock->take(10000))
+        writer.m_lock.reset();
+}
+
+Writer::Turn::~Turn() {
+    if (--m_writer.m_turns == 0)
+        m_writer.m_lock.reset();
+}
+
+Result Writer::noTurn() {
+    return {"failed", {}, {}, "another write held Kin's folder for 10 seconds; nothing was changed", {}, {}, {}};
+}
+
+QString FolderLock::path(const QString &folder, const QString &lockDirectory) {
     const QByteArray key = QFileInfo(folder).absoluteFilePath().toUtf8();
     return lockDirectory + '/' + QCryptographicHash::hash(key, QCryptographicHash::Sha1).toHex() + ".lock";
 }
@@ -190,9 +244,9 @@ Change Writer::start(const QString &op, const Actor &actor, const Source &source
 }
 
 Result Writer::commit(Change change, const Build &build, bool refuseOnFalse) {
-    QLockFile lock(m_lockPath);
-    if (!lock.tryLock(10000))
-        return {"failed", {}, {}, "another write held Kin's folder for 10 seconds; nothing was changed", {}, {}, {}};
+    const Turn turn(*this);
+    if (!turn)
+        return noTurn();
     m_vault.refresh();
     Files files;
     files.folder = m_folder;
@@ -267,6 +321,9 @@ Result Writer::commit(Change change, const Build &build, bool refuseOnFalse) {
 }
 
 Result Writer::refuse(const QString &op, const QJsonObject &call, const QString &reason, const Source &source, const Actor &actor) {
+    const Turn turn(*this);
+    if (!turn)
+        return noTurn();
     Change c = start(op, actor, source, call);
     c.status = "refused";
     c.reason = reason;
@@ -886,9 +943,9 @@ Result Writer::resolvePending(const QString &pending, const QString &choice, con
 Result Writer::stageImport(const QVector<Card> &cards, const QString &file, const Actor &actor) {
     if (cards.isEmpty())
         return {"error", {}, {}, "there are no cards to import", {}, {}, {}};
-    QLockFile lock(m_lockPath);
-    if (!lock.tryLock(10000))
-        return {"failed", {}, {}, "another write held Kin's folder for 10 seconds; nothing was changed", {}, {}, {}};
+    const Turn turn(*this);
+    if (!turn)
+        return noTurn();
     m_vault.refresh();
     const QString name = QFileInfo(file).fileName().isEmpty() ? QString("contacts.vcf") : QFileInfo(file).fileName();
     const QDateTime now = QDateTime::currentDateTime();

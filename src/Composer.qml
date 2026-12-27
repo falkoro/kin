@@ -65,17 +65,16 @@ Popup {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        Label {
+        PlainLabel {
             horizontalAlignment: Text.AlignLeft
             Layout.fillWidth: true
-            textFormat: Text.PlainText
             text: qsTr("E-mail to %1").arg(composer.person.name || "")
             font.bold: true
             font.pixelSize: theme.textSize + 4
             color: theme.bright
             elide: Text.ElideRight
         }
-        Label {
+        PlainLabel {
             visible: composer.addresses.length < 2
             horizontalAlignment: Text.AlignLeft
             Layout.fillWidth: true
@@ -88,6 +87,16 @@ Popup {
             objectName: "draftTo"
             visible: composer.addresses.length > 1
             Layout.fillWidth: true
+            // Qt's own rows guess at HTML too, and one with a picture in it brings the window down.
+            delegate: MenuItem {
+                id: choice
+                required property string modelData
+                required property int index
+                width: ListView.view.width
+                highlighted: address.highlightedIndex === index
+                Material.foreground: address.currentIndex === index ? address.Material.accent : address.Material.foreground
+                contentItem: PlainLabel { text: choice.modelData; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
+            }
         }
         TextField {
             id: subject
@@ -121,7 +130,7 @@ Popup {
             visible: composer.signature.signed
             Layout.fillWidth: true
             spacing: 6
-            Label {
+            PlainLabel {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
                 text: qsTr("Your signature comes under it by itself:")
@@ -139,12 +148,11 @@ Popup {
                 MailPaper { id: paper; objectName: "draftSignature"; width: parent.width; html: composer.signature.html }
             }
         }
-        Label {
+        PlainLabel {
             objectName: "draftProblem"
             visible: composer.problem !== ""
             horizontalAlignment: Text.AlignLeft
             Layout.fillWidth: true
-            textFormat: Text.PlainText
             text: composer.problem
             color: theme.accentText
             font.pixelSize: theme.textSize + 2

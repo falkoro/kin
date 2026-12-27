@@ -8,7 +8,6 @@
 #include <QJsonArray>
 #include <QDirIterator>
 #include <QJsonDocument>
-#include <QLockFile>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRandomGenerator>
@@ -325,9 +324,8 @@ QString backupNow(const QString &data, QDate day, int keep, QString *error) {
     if (QFileInfo::exists(target))
         return {};
     QDir().mkpath(root);
-    QDir().mkpath(serverLockDirectory());
-    QLockFile lock(Writer::lockPath(data + "/Kin", serverLockDirectory()));
-    if (!lock.tryLock(30000)) {
+    auto lock = std::make_unique<FolderLock>(data + "/Kin", serverLockDirectory());
+    if (!lock->take(30000)) {
         why = "a write held Kin's folder for 30 seconds";
         return {};
     }
@@ -362,7 +360,7 @@ QString backupNow(const QString &data, QDate day, int keep, QString *error) {
         QDir(temporary).removeRecursively();
         return {};
     }
-    lock.unlock();
+    lock.reset();
 
     static const QRegularExpression dated("^\\d{4}-\\d{2}-\\d{2}$");
     QStringList days = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name).filter(dated);

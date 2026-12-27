@@ -69,7 +69,7 @@ Item {
                 width: parent.width
                 spacing: 0
 
-                Label {
+                PlainLabel {
                     objectName: "outreachEmpty"
                     visible: page.rows.length === 0
                     horizontalAlignment: Text.AlignLeft
@@ -139,13 +139,13 @@ Item {
                 RowLayout {
                     Layout.preferredHeight: 44
                     spacing: 12
-                    Label {
+                    PlainLabel {
                         text: qsTr("Outbox")
                         font.bold: true
                         font.pixelSize: theme.textSize + 3
                         color: theme.bright
                     }
-                    Label {
+                    PlainLabel {
                         visible: page.drafts.length > 0
                         text: Number(page.drafts.length).toLocaleString(Qt.locale(), "f", 0)
                         color: theme.secondary
@@ -166,7 +166,7 @@ Item {
                         width: parent.width
                         spacing: 6
 
-                        Label {
+                        PlainLabel {
                             objectName: "outboxEmpty"
                             visible: page.drafts.length === 0
                             horizontalAlignment: Text.AlignLeft
@@ -200,30 +200,27 @@ Item {
                                     y: 12
                                     width: parent.width - 24
                                     spacing: 5
-                                    Label {
+                                    PlainLabel {
                                         horizontalAlignment: Text.AlignLeft
                                         Layout.fillWidth: true
-                                        textFormat: Text.PlainText
                                         text: card.modelData.quoted.subject
                                         color: theme.bright
                                         font.bold: true
                                         font.pixelSize: theme.textSize + 2
                                         elide: Text.ElideRight
                                     }
-                                    Label {
+                                    PlainLabel {
                                         horizontalAlignment: Text.AlignLeft
                                         Layout.fillWidth: true
-                                        textFormat: Text.PlainText
                                         text: qsTr("%1, %2").arg(card.modelData.person.name).arg(card.modelData.to)
                                         color: theme.text
                                         font.pixelSize: theme.textSize + 2
                                         elide: Text.ElideRight
                                     }
-                                    Label {
+                                    PlainLabel {
                                         objectName: "draftBy" + card.index
                                         horizontalAlignment: Text.AlignLeft
                                         Layout.fillWidth: true
-                                        textFormat: Text.PlainText
                                         text: Words.writtenBy(card.modelData, backend.today, translator.language)
                                         color: theme.secondary
                                         font.pixelSize: theme.textSize + 1
@@ -234,10 +231,9 @@ Item {
                                         width: parent.width
                                         spacing: 8
                                         Rectangle { width: 7; height: 7; color: theme.marker; y: 5 }
-                                        Label {
+                                        PlainLabel {
                                             width: parent.width - 15
                                             horizontalAlignment: Text.AlignLeft
-                                            textFormat: Text.PlainText
                                             text: card.modelData.state === "sending" ? qsTr("being sent")
                                                   : card.modelData.state === "unsure" ? qsTr("not sure it was sent")
                                                   : card.modelData.problem
@@ -246,12 +242,11 @@ Item {
                                             wrapMode: Text.Wrap
                                         }
                                     }
-                                    Label {
+                                    PlainLabel {
                                         visible: card.current
                                         horizontalAlignment: Text.AlignLeft
                                         Layout.fillWidth: true
                                         Layout.topMargin: 6
-                                        textFormat: Text.PlainText
                                         text: card.modelData.quoted.text
                                         color: theme.text
                                         font.pixelSize: theme.textSize + 2

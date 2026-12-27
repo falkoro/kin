@@ -122,15 +122,21 @@ Journal::Journal(const QString &folder, const QString &host) : m_folder(folder),
 bool Journal::append(const Change &change, QString *error) {
     QDir().mkpath(m_folder + "/.kin");
     QFile file(m_folder + "/.kin/changes-" + m_host + ".jsonl");
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+    if (!file.open(QIODevice::ReadWrite | QIODevice::Append | QIODevice::Unbuffered)) {
         if (error)
             *error = "can't write the journal: " + file.errorString();
         return false;
     }
-    const QByteArray line = QJsonDocument(change.toJson()).toJson(QJsonDocument::Compact) + '\n';
-    if (file.write(line) != line.size() || !file.flush()) {
+    // A full disk can cut a line off. What was written of it goes again; where
+    // that didn't work, the next line at least starts on its own.
+    const qint64 size = file.size();
+    QByteArray line = QJsonDocument(change.toJson()).toJson(QJsonDocument::Compact) + '\n';
+    if (size > 0 && file.seek(size - 1) && file.read(1) != "\n")
+        line.prepend('\n');
+    if (file.write(line) != line.size()) {
         if (error)
             *error = "can't write the journal: " + file.errorString();
+        file.resize(size);
         return false;
     }
     return true;

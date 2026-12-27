@@ -70,7 +70,7 @@ Popup {
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        Label {
+        PlainLabel {
             horizontalAlignment: Text.AlignLeft
             Layout.fillWidth: true
             text: dialog.unsure ? qsTr("Was this e-mail sent?") : qsTr("Send this e-mail?")
@@ -85,14 +85,13 @@ Popup {
             spacing: 2
             Repeater {
                 model: [dialog.draft.id ? Words.writtenBy(dialog.draft, backend.today, translator.language) : "", Words.signedBy(dialog.signature, backend.today, translator.language)]
-                delegate: Label {
+                delegate: PlainLabel {
                     required property string modelData
                     required property int index
                     objectName: index ? "sendSigned" : ""
                     visible: modelData !== ""
                     horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: true
-                    textFormat: Text.PlainText
                     text: modelData
                     color: theme.secondary
                     font.pixelSize: theme.textSize + 2
@@ -100,7 +99,7 @@ Popup {
                 }
             }
         }
-        Label {
+        PlainLabel {
             objectName: "sendNote"
             visible: text !== ""
             horizontalAlignment: Text.AlignLeft
@@ -122,13 +121,12 @@ Popup {
                 model: [[qsTr("From"), backend.mailFrom], [qsTr("To"), dialog.draft.id ? qsTr("%1, %2").arg(dialog.draft.person.name).arg(dialog.draft.to) : ""],
                         [qsTr("Subject"), dialog.draft.quoted ? dialog.draft.quoted.subject : ""]]
                        .reduce((cells, row) => row[1] === "" ? cells : cells.concat([[row[0], false], [row[1], true]]), [])
-                delegate: Label {
+                delegate: PlainLabel {
                     required property var modelData
                     objectName: modelData[1] ? "sendField" : ""
                     horizontalAlignment: Text.AlignLeft
                     Layout.fillWidth: modelData[1]
                     Layout.alignment: Qt.AlignTop
-                    textFormat: Text.PlainText
                     text: modelData[0]
                     color: modelData[1] ? theme.bright : theme.secondary
                     font.pixelSize: theme.textSize + 2
@@ -154,7 +152,7 @@ Popup {
             }
             // Where each link goes whose words don't say so, and the words that
             // stand in for a picture: what the mail itself doesn't show.
-            Label {
+            PlainLabel {
                 id: targets
                 objectName: "sendLinks"
                 visible: !dialog.plain && text !== ""
@@ -162,19 +160,17 @@ Popup {
                 anchors.topMargin: 12
                 horizontalAlignment: Text.AlignLeft
                 width: flick.width - 14
-                textFormat: Text.PlainText
                 text: (dialog.looks.links || []).map(l => l.text ? dialog.filled(qsTr("“%1” links to %2"), l.text, Words.ltr(l.target)) : qsTr("The picture links to %1").arg(Words.ltr(l.target)))
                       .concat((dialog.looks.alts || []).map(a => dialog.filled(qsTr("Without pictures, “%1” reads: “%2”"), a.image, a.text))).join("\n")
                 color: theme.text
                 font.pixelSize: theme.textSize + 1
                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             }
-            Label {
+            PlainLabel {
                 id: text
                 objectName: "sendText"
                 visible: dialog.plain
                 width: flick.width - 14
-                textFormat: Text.PlainText
                 text: dialog.looks.text
                 color: theme.text
                 font.pixelSize: theme.textSize + 2
@@ -182,12 +178,11 @@ Popup {
             }
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: theme.rule }
-        Label {
+        PlainLabel {
             objectName: "sendBlocked"
             horizontalAlignment: Text.AlignLeft
             Layout.fillWidth: true
             visible: !dialog.unsure
-            textFormat: Text.PlainText
             text: dialog.blocked !== "" ? dialog.blocked.charAt(0).toUpperCase() + dialog.blocked.slice(1) : qsTr("A sent e-mail can't be taken back.")
             color: dialog.blocked !== "" ? theme.accentText : theme.secondary
             font.pixelSize: theme.textSize + 1

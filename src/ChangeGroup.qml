@@ -27,7 +27,7 @@ ColumnLayout {
     spacing: 10
 
     function escaped(text) {
-        return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        return Words.escaped(text);
     }
 
     // What a row says: "Coffee with Sanne Bakker", "Send quote, by Sun 10 Jan".
@@ -83,9 +83,8 @@ ColumnLayout {
         Layout.rightMargin: block.wide ? 12 : 0
         spacing: 10
         Icon { name: Words.icon(block.group); color: theme.secondary }
-        Label {
+        PlainLabel {
             horizontalAlignment: Text.AlignLeft
-            textFormat: Text.PlainText
             Layout.fillWidth: true
             text: Words.source(block.group, backend.today, translator.language)
             color: theme.secondary
@@ -96,14 +95,13 @@ ColumnLayout {
             visible: block.waiting || block.card !== null
             spacing: 8
             Rectangle { width: 7; height: 7; color: theme.marker; anchors.verticalCenter: parent.verticalCenter }
-            Label { text: qsTr("waiting for you"); color: theme.text; font.pixelSize: theme.textSize + 1 }
+            PlainLabel { text: qsTr("waiting for you"); color: theme.text; font.pixelSize: theme.textSize + 1 }
         }
     }
 
     // The sentence, or the mail's subject.
-    Label {
+    PlainLabel {
         horizontalAlignment: Text.AlignLeft
-        textFormat: Text.PlainText
         Layout.fillWidth: true
         Layout.leftMargin: block.wide ? 12 : 0
         Layout.rightMargin: block.wide ? 12 : 0
@@ -125,9 +123,8 @@ ColumnLayout {
     }
 
     // An import: one card at a time, with who in Kin it may be.
-    Label {
+    PlainLabel {
         horizontalAlignment: Text.AlignLeft
-        textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: block.card !== null && !block.wide
         text: block.card ? qsTr("Card %1 of %2: %3").arg(Math.min(block.step, block.cards.length - 1) + 1).arg(block.cards.length)
@@ -138,9 +135,8 @@ ColumnLayout {
     }
 
     // Waiting: which person was meant. Nothing is written until you choose.
-    Label {
+    PlainLabel {
         horizontalAlignment: Text.AlignLeft
-        textFormat: Text.PlainText
         Layout.fillWidth: true
         visible: block.waiting && !block.wide
         text: qsTr("Which %1? Nothing is written until you choose.").arg(block.group.who || "")
@@ -162,22 +158,20 @@ ColumnLayout {
                 Layout.topMargin: 4
                 Layout.bottomMargin: 4
                 spacing: 14
-                Label {
+                PlainLabel {
                     text: index + 1
                     color: theme.accentText
                     font.bold: true
                     font.pixelSize: theme.textSize + 2
                     Layout.preferredWidth: 14
                 }
-                Label {
-                    textFormat: Text.PlainText
+                PlainLabel {
                     text: modelData.name
                     color: theme.bright
                     font.pixelSize: theme.textSize + 3
                 }
-                Label {
+                PlainLabel {
                     horizontalAlignment: Text.AlignLeft
-                    textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: modelData.id === "" ? qsTr("adds a person called %1").arg(block.card ? block.card.name : block.group.who || "")
                           : block.card ? qsTr("adds what the card has to %1").arg(modelData.name)
@@ -192,7 +186,7 @@ ColumnLayout {
     }
 
     // The keys for the rest of an import.
-    Label {
+    PlainLabel {
         horizontalAlignment: Text.AlignLeft
         Layout.fillWidth: true
         visible: block.card !== null && !block.wide
@@ -217,17 +211,16 @@ ColumnLayout {
             anchors.leftMargin: 12
             anchors.rightMargin: 12
             spacing: 12
-            Label { Layout.preferredWidth: 100; text: qsTr("Import"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
-            Label {
+            PlainLabel { Layout.preferredWidth: 100; text: qsTr("Import"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
+            PlainLabel {
                 horizontalAlignment: Text.AlignLeft
-                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 text: qsTr("%Ln cards", "", (block.group.cards || []).length)
                 color: theme.bright
                 font.pixelSize: theme.textSize + 2
                 elide: Text.ElideRight
             }
-            Label {
+            PlainLabel {
                 text: block.cards.length ? qsTr("%Ln waiting on Today", "", block.cards.length) : qsTr("all chosen")
                 color: theme.secondary
                 font.pixelSize: theme.textSize + 1
@@ -252,8 +245,8 @@ ColumnLayout {
             anchors.leftMargin: 12
             anchors.rightMargin: 12
             spacing: 12
-            Label { Layout.preferredWidth: 100; text: qsTr("Pending"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
-            Label { textFormat: Text.PlainText; Layout.preferredWidth: 150; text: qsTr("%1 →").arg(block.group.who || ""); color: theme.bright; font.pixelSize: theme.textSize + 2; elide: Text.ElideRight }
+            PlainLabel { Layout.preferredWidth: 100; text: qsTr("Pending"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
+            PlainLabel { Layout.preferredWidth: 150; text: qsTr("%1 →").arg(block.group.who || ""); color: theme.bright; font.pixelSize: theme.textSize + 2; elide: Text.ElideRight }
             Repeater {
                 model: block.waiting && block.wide ? (block.group.candidates || []).map(c => c.name).concat([qsTr("New person")]) : []
                 delegate: KeyHint {
@@ -265,12 +258,12 @@ ColumnLayout {
                 }
             }
             Item { Layout.fillWidth: true }
-            Label { text: qsTr("nothing written yet"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
+            PlainLabel { text: qsTr("nothing written yet"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
         }
     }
 
     // A job the agent is on, or what came of it.
-    Label {
+    PlainLabel {
         horizontalAlignment: Text.AlignLeft
         Layout.fillWidth: true
         visible: block.job
@@ -322,7 +315,7 @@ ColumnLayout {
                 anchors.leftMargin: block.wide ? 12 : 0
                 anchors.rightMargin: block.wide ? 12 : 0
                 spacing: 12
-                Label {
+                PlainLabel {
                     horizontalAlignment: Text.AlignLeft
                     Layout.preferredWidth: 100
                     text: Words.label(modelData)
@@ -330,10 +323,9 @@ ColumnLayout {
                     font.pixelSize: theme.textSize + 1
                     wrapMode: Text.Wrap
                 }
-                Label {
+                PlainLabel {
                     visible: block.wide
                     Layout.preferredWidth: 150
-                    textFormat: Text.PlainText
                     text: modelData.name || ""
                     color: modelData.kind === "refused" ? theme.secondary : theme.bright
                     font.pixelSize: theme.textSize + 2
@@ -349,7 +341,7 @@ ColumnLayout {
                     font.strikeout: modelData.undone
                     wrapMode: Text.Wrap
                 }
-                Label {
+                PlainLabel {
                     visible: modelData.kind !== "refused"
                     text: modelData.undone ? qsTr("Undone") : qsTr("Undo")
                     color: theme.secondary
@@ -370,7 +362,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: block.wide ? 12 : 0
         spacing: 12
-        Label {
+        PlainLabel {
             text: qsTr("Undo all from this sentence")
             color: theme.secondary
             font.pixelSize: theme.textSize + 1
@@ -380,6 +372,6 @@ ColumnLayout {
                 onClicked: backend.undoAll(block.group.changes)
             }
         }
-        Label { text: "Shift+U"; color: theme.accentText; font.bold: true; font.pixelSize: theme.textSize + 1 }
+        PlainLabel { text: "Shift+U"; color: theme.accentText; font.bold: true; font.pixelSize: theme.textSize + 1 }
     }
 }

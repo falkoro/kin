@@ -70,19 +70,17 @@ Item {
             Layout.leftMargin: 12
             Layout.rightMargin: 12
             spacing: 14
-            Label {
+            PlainLabel {
                 objectName: "personName"
-                textFormat: Text.PlainText
                 text: page.p.name || ""
                 font.pixelSize: theme.textSize + 14
                 font.bold: true
                 color: theme.bright
             }
-            Label {
+            PlainLabel {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignBaseline
-                textFormat: Text.PlainText
                 text: {
                     const kind = Words.kind(page.p.kind || "", backend.kinds, translator.language);
                     const label = kind.charAt(0).toUpperCase() + kind.slice(1);
@@ -119,8 +117,8 @@ Item {
                     spacing: 6
                     Layout.fillWidth: false
                     Layout.maximumWidth: 300
-                    Label { text: modelData[0]; color: theme.secondary; font.pixelSize: theme.textSize + 1 }
-                    Label {
+                    PlainLabel { text: modelData[0]; color: theme.secondary; font.pixelSize: theme.textSize + 1 }
+                    PlainLabel {
                         Layout.maximumWidth: 300
                         text: modelData[1].charAt(0).toUpperCase() + modelData[1].slice(1)
                         color: theme.text
@@ -157,7 +155,7 @@ Item {
                         detail: page.next.length ? qsTr("%Ln open", "", page.next.filter(n => n.state === "open").length) : ""
                         hints: [["d", qsTr("done")], ["s", qsTr("snooze")]]
                     }
-                    Label {
+                    PlainLabel {
                         visible: page.next.length === 0
                         Layout.leftMargin: 12
                         text: qsTr("Nothing yet.")
@@ -189,14 +187,14 @@ Item {
                                     radius: Math.min(2, theme.radius)
                                     Icon { anchors.centerIn: parent; name: "check"; color: theme.text; visible: modelData.state !== "open"; scale: 0.8 }
                                 }
-                                Label {
+                                PlainLabel {
                                     Layout.preferredWidth: 100
                                     Layout.leftMargin: 16
                                     text: modelData.due ? Words.dayDate(modelData.due, translator.language) : ""
                                     color: modelData.late ? theme.accentText : theme.text
                                     font.pixelSize: theme.textSize + 2
                                 }
-                                Label {
+                                PlainLabel {
                                     horizontalAlignment: Text.AlignLeft
                                     Layout.fillWidth: true
                                     text: modelData.text
@@ -216,7 +214,7 @@ Item {
                         detail: page.timeline.length ? qsTr("newest first") : ""
                         hints: [["o", qsTr("open the source")]]
                     }
-                    Label {
+                    PlainLabel {
                         visible: page.timeline.length === 0
                         Layout.leftMargin: 12
                         text: qsTr("Nothing yet.")
@@ -243,7 +241,7 @@ Item {
                                 anchors.topMargin: 12
                                 anchors.bottomMargin: 12
                                 spacing: 0
-                                Label {
+                                PlainLabel {
                                     Layout.preferredWidth: 100
                                     Layout.alignment: Qt.AlignTop
                                     text: Words.dayDate(modelData.date, translator.language)
@@ -256,7 +254,7 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignTop
                                     textFormat: Text.StyledText
-                                    text: "<b>" + Words.type(modelData.type, page.p.name, translator.language) + "</b> " + modelData.text.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+                                    text: "<b>" + Words.escaped(Words.type(modelData.type, page.p.name, translator.language)) + "</b> " + Words.escaped(modelData.text)
                                     color: theme.text
                                     font.pixelSize: theme.textSize + 2
                                     wrapMode: Text.Wrap
@@ -280,7 +278,7 @@ Item {
                         detail: qsTr("yours alone; agents never write here")
                     }
                     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: theme.rule }
-                    Label {
+                    PlainLabel {
                         horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
                         Layout.leftMargin: 42
@@ -320,14 +318,14 @@ Item {
                             width: parent.width
                             spacing: 0
 
-                            Label {
+                            PlainLabel {
                                 text: qsTr("Facts")
                                 font.bold: true
                                 font.pixelSize: theme.textSize + 3
                                 color: theme.bright
                                 Layout.bottomMargin: 10
                             }
-                            Label {
+                            PlainLabel {
                                 visible: page.facts.length + page.secret.length === 0
                                 text: qsTr("Nothing yet.")
                                 color: theme.secondary
@@ -346,7 +344,7 @@ Item {
                                         Layout.topMargin: 12
                                         Layout.bottomMargin: 12
                                         spacing: 0
-                                        Label {
+                                        PlainLabel {
                                             Layout.preferredWidth: 96
                                             Layout.alignment: Qt.AlignTop
                                             text: modelData.key
@@ -357,7 +355,7 @@ Item {
                                         ColumnLayout {
                                             Layout.fillWidth: true
                                             spacing: 5
-                                            Label {
+                                            PlainLabel {
                                                 horizontalAlignment: Text.AlignLeft
                                                 objectName: modelData.locked ? "privateFact" : ""
                                                 Layout.fillWidth: true
@@ -372,7 +370,7 @@ Item {
                                                 Icon { name: page.iconFor(modelData.via); visible: name !== "" }
                                                 SourceTag { via: modelData.via || ""; person: page.p.name || "" }
                                             }
-                                            Label {
+                                            PlainLabel {
                                                 horizontalAlignment: Text.AlignLeft
                                                 visible: (modelData.earlier || []).length > 0
                                                 Layout.fillWidth: true
@@ -386,7 +384,7 @@ Item {
                                                 Layout.fillWidth: true
                                                 spacing: 8
                                                 Icon { name: "lock"; Layout.alignment: Qt.AlignTop }
-                                                Label {
+                                                PlainLabel {
                                                     horizontalAlignment: Text.AlignLeft
                                                     Layout.fillWidth: true
                                                     text: qsTr("private, on this computer only; never sent to the server or an agent")
@@ -400,7 +398,7 @@ Item {
                                 }
                             }
 
-                            Label {
+                            PlainLabel {
                                 Layout.topMargin: 26
                                 Layout.bottomMargin: 6
                                 text: qsTr("Links")
@@ -424,21 +422,21 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.preferredHeight: 34
                                     spacing: 0
-                                    Label {
+                                    PlainLabel {
                                         Layout.preferredWidth: 96
                                         text: modelData[0]
                                         color: theme.secondary
                                         font.pixelSize: theme.textSize + 1
                                         elide: Text.ElideRight
                                     }
-                                    Label {
+                                    PlainLabel {
                                         text: modelData[1]
                                         color: theme.accentText
                                         font.pixelSize: theme.textSize + 2
                                         elide: Text.ElideRight
                                         Layout.maximumWidth: side.width - 110
                                     }
-                                    Label {
+                                    PlainLabel {
                                         horizontalAlignment: Text.AlignLeft
                                         Layout.fillWidth: true
                                         Layout.leftMargin: 10
@@ -458,7 +456,7 @@ Item {
                         Layout.topMargin: 14
                         spacing: 10
                         Icon { name: "lock"; Layout.alignment: Qt.AlignTop }
-                        Label {
+                        PlainLabel {
                             horizontalAlignment: Text.AlignLeft
                             Layout.fillWidth: true
                             text: qsTr("Agents can read everything here except locked facts. What an agent reads goes to its model provider.")
@@ -498,17 +496,16 @@ Item {
             spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-            Label {
+            PlainLabel {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
-                textFormat: Text.PlainText
                 text: qsTr("Merge someone into %1").arg(page.p.name || "")
                 font.bold: true
                 font.pixelSize: theme.textSize + 4
                 color: theme.bright
                 wrapMode: Text.Wrap
             }
-            Label {
+            PlainLabel {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
                 text: qsTr("Their lines, facts and private facts move here, and their file goes. Undo puts them back.")
@@ -534,11 +531,10 @@ Item {
             }
             Repeater {
                 model: merging.matches
-                delegate: Label {
+                delegate: PlainLabel {
                     required property var modelData
                     required property int index
                     Layout.fillWidth: true
-                    textFormat: Text.PlainText
                     text: modelData.org && modelData.org.name ? qsTr("%1, %2").arg(modelData.name).arg(modelData.org.name) : modelData.name
                     color: index === merging.pick ? theme.bright : theme.text
                     font.bold: index === merging.pick
@@ -577,17 +573,16 @@ Item {
             spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-            Label {
+            PlainLabel {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
-                textFormat: Text.PlainText
                 text: qsTr("Forget %1?").arg(page.p.name || "")
                 font.bold: true
                 font.pixelSize: theme.textSize + 4
                 color: theme.bright
                 wrapMode: Text.Wrap
             }
-            Label {
+            PlainLabel {
                 horizontalAlignment: Text.AlignLeft
                 objectName: "forgetWarning"
                 Layout.fillWidth: true

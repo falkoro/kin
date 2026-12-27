@@ -370,7 +370,7 @@ QString text(const QString &command, const QJsonObject &j) {
             s += changeLine(v.toObject());
         return s.isEmpty() ? "No changes.\n" : s;
     }
-    if (command == "lint") {
+    if (command == "lint" && !j.contains("status")) {   // a status: it got no turn to fix anything
         for (const QJsonValue &v : j["fixed"].toArray())
             s += "Fixed " + v.toString() + "\n";
         for (const QJsonValue &v : j["problems"].toArray()) {

@@ -13,13 +13,13 @@ RowLayout {
     Layout.rightMargin: 12
     spacing: 12
 
-    Label {
+    PlainLabel {
         text: parent.title
         font.bold: true
         font.pixelSize: theme.textSize + 3
         color: theme.bright
     }
-    Label {
+    PlainLabel {
         Layout.fillWidth: true
         text: parent.detail
         horizontalAlignment: Text.AlignLeft

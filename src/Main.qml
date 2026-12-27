@@ -107,7 +107,7 @@ ApplicationWindow {
 
                 Repeater {
                     model: [[qsTr("Today"), 0], [qsTr("People"), 1], [qsTr("Outreach"), 4], [qsTr("Changes"), 2]]
-                    delegate: Label {
+                    delegate: PlainLabel {
                         required property var modelData
                         readonly property int index: modelData[1]
                         readonly property bool current: win.page === index || (win.page === 3 && win.pageBefore === index)
@@ -124,7 +124,7 @@ ApplicationWindow {
                     }
                 }
                 Item { Layout.fillWidth: true }
-                Label {
+                PlainLabel {
                     text: Words.longDate(backend.today, translator.language)
                     color: theme.secondary
                     font.pixelSize: theme.textSize + 2
@@ -187,7 +187,7 @@ ApplicationWindow {
                     visible: !backend.online || backend.problem !== ""
                     spacing: 12
 
-                    Label {
+                    PlainLabel {
                         Layout.fillWidth: true
                         text: backend.online ? backend.problem.charAt(0).toUpperCase() + backend.problem.slice(1) : qsTr("Can't reach Kin at %1.").arg(Words.ltr(backend.where))
                         color: theme.bright
@@ -195,7 +195,7 @@ ApplicationWindow {
                         wrapMode: Text.Wrap
                         horizontalAlignment: Text.AlignHCenter
                     }
-                    Label {
+                    PlainLabel {
                         Layout.fillWidth: true
                         text: qsTr("Kin tries again every few seconds while this window is open. Nothing is shown until it answers, so nothing you see is out of date.")
                         color: theme.secondary
@@ -210,13 +210,12 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.topMargin: 14
 
-                Label {
+                PlainLabel {
                     objectName: "status"
                     Layout.fillWidth: true
                     elide: Text.ElideRight
                     font.pixelSize: theme.textSize + 2
                     color: backend.notice !== "" ? theme.accentText : theme.text
-                    textFormat: Text.PlainText
                     text: {
                         if (backend.notice !== "")
                             return backend.notice;
@@ -268,7 +267,7 @@ ApplicationWindow {
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            Label {
+            PlainLabel {
                 Layout.fillWidth: true
                 text: qsTr("That line was edited since Kin wrote it.")
                 font.pixelSize: theme.textSize + 4
@@ -282,8 +281,8 @@ ApplicationWindow {
                     required property var modelData
                     Layout.fillWidth: true
                     spacing: 6
-                    Label { text: qsTr("Yours, in %1").arg(modelData.file); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
-                    Label {
+                    PlainLabel { text: qsTr("Yours, in %1").arg(modelData.file); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
+                    PlainLabel {
                         Layout.fillWidth: true
                         text: modelData.now
                         font.family: "monospace"
@@ -291,8 +290,8 @@ ApplicationWindow {
                         color: theme.text
                         wrapMode: Text.WrapAnywhere
                     }
-                    Label { text: qsTr("The old line"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
-                    Label {
+                    PlainLabel { text: qsTr("The old line"); color: theme.secondary; font.pixelSize: theme.textSize + 1 }
+                    PlainLabel {
                         Layout.fillWidth: true
                         text: modelData.undo === "" ? qsTr("(none: the line is taken out)") : modelData.undo
                         font.family: "monospace"

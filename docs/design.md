@@ -302,6 +302,13 @@ version, and round corners, which the window cuts into the picture itself. It
 decodes each picture before it shows or sends it, and refuses one it can't read.
 `kin send` can't, and says so.
 
+**Everything else in the window is plain text.** Qt guesses the format of a label
+that doesn't say it, and a fact with an `<img>` in it would tell a stranger that
+the page was opened. So a label is a `PlainLabel`; the few that are drawn as HTML
+escape what they show. QML has no network either (`nonetwork.h`): only the
+pictures that are inside the program or the mail preview itself load. A test
+opens every page and dialog on a folder with a picture in each field.
+
 **What a receiver gets that the mail as drawn doesn't show.** You confirm what you
 see, so each of these is shown beside it, made harmless, or named here as a limit.
 
@@ -434,7 +441,16 @@ the actor ("claude-code on laptop"), so the journal shows which computer did
 what.
 
 **One writer.** The server applies writes one at a time. In local mode a lock
-file next to the cache does the same for the processes on one computer.
+on the folder does the same for the processes on one computer, and so does a
+lock file in the cache folder, for an older Kin that knows only that one. A
+write takes the lock before it reads anything it decides from. It does read the
+folder once before that, only to have the files in memory: with thousands of
+them that takes a while, and under the lock it then reads just what changed. On
+some disks (btrfs) a file that is just being replaced can be missing from a
+listing, also when another program replaces it, so a folder that changed a
+moment ago is listed again, and a file Kin knew is gone only when it can't be
+opened by its name. `tests/stress_writers.py` starts many writes at once and
+counts what got lost.
 
 **HTTP.** The server is a small hand-written HTTP/1.1 parser that takes only
 what Kin needs: a body with exactly one `Content-Length` (no

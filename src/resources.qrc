@@ -3,6 +3,7 @@
         <file alias="Main.qml">Main.qml</file>
         <file alias="Words.js">Words.js</file>
         <file alias="Icon.qml">Icon.qml</file>
+        <file alias="PlainLabel.qml">PlainLabel.qml</file>
         <file alias="SourceTag.qml">SourceTag.qml</file>
         <file alias="KeyHint.qml">KeyHint.qml</file>
         <file alias="CommandLine.qml">CommandLine.qml</file>

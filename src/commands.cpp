@@ -531,7 +531,14 @@ CommandResult runCommand(const QString &name, const QJsonObject &args, Context &
     const auto it = table().find(name);
     if (it == table().end())
         return CommandResult::fail("there is no command \"" + name + "\"");
-    return (*it)(args, context);
+    if (!isWrite(name) || (name == "lint" && !args["fix"].toBool()))   // lint only looks, unless it fixes
+        return (*it)(args, context);
+    // The first look reads every file, so it comes before the turn and holds
+    // up nobody. Nothing is decided from it: a write looks again in its turn,
+    // which then reads only what changed.
+    context.writer.vault().refresh();
+    const Writer::Turn turn(context.writer);
+    return turn ? (*it)(args, context) : fromResult(Writer::noTurn());
 }
 
 QJsonObject personJson(const Vault &vault, const Record &r, QDate today) {

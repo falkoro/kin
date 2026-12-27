@@ -132,6 +132,15 @@ class Kin(Base):
         self.ok("forget", "Ingrid Holm", "--yes")
         self.ok("lint", "--fix")
 
+    def test_lint_fix_without_a_turn(self):
+        """It couldn't look, so it doesn't say that all is well."""
+        self.env["XDG_CACHE_HOME"] = str(self.folder / "people/jan-smit.md")   # no lock file can be made there
+        self.assertIn("No problems.", self.kin("lint").stdout)
+        fix = self.kin("lint", "--fix")
+        self.assertNotEqual(fix.returncode, 0)
+        self.assertNotIn("No problems", fix.stdout)
+        self.assertIn("nothing was changed", fix.stdout + fix.stderr)
+
     def test_errors_exit_1_on_stderr(self):
         for args in (["show", "nobody at all"], ["record", "{not json"], ["merge", "p-7f3k"], ["frobnicate"]):
             r = self.kin(*args, "--json")

@@ -1,3 +1,4 @@
+#include <QBuffer>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -14,6 +15,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -23,6 +25,7 @@
 #include "backend.h"
 #include "dispatch.h"
 #include "filepicker.h"
+#include "nonetwork.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -313,10 +316,13 @@ public:
 
 // Main.qml on a backend, failing on any QML warning.
 struct Window {
+    NoNetwork noNetwork;
     QQmlApplicationEngine engine;
     QStringList warnings;
     QQuickWindow *window = nullptr;
-    Window(Translator &translator, Theme &theme, Backend &backend) {
+    Window(Translator &translator, Theme &theme, Backend &backend, bool network = false) {
+        if (!network)
+            engine.setNetworkAccessManagerFactory(&noNetwork);
         QObject::connect(&engine, &QQmlEngine::warnings, [this](const QList<QQmlError> &errors) {
             for (const auto &error : errors)
                 warnings << error.toString();
@@ -358,10 +364,10 @@ struct Open {
     std::unique_ptr<Window> w;
     explicit Open(bool fixture = true, bool mail = false) : board(fixture, mail) { QCoreApplication::installTranslator(&translator); }
     ~Open() { QCoreApplication::removeTranslator(&translator); }
-    bool start() {
+    bool start(bool network = false) {
         if (!QTest::qWaitFor([this] { return board.backend->loaded(); }, 10000))
             return false;
-        w = std::make_unique<Window>(translator, theme, *board.backend);
+        w = std::make_unique<Window>(translator, theme, *board.backend, network);
         if (!w->window || !QTest::qWaitForWindowExposed(w->window))
             return false;
         w->window->requestActivate();
@@ -518,7 +524,7 @@ private slots:
         QTRY_VERIFY(board.file("people/sanne-bakker.md").contains("coffee [via:: typed"));
         // The entry with no text is still read back as a coffee.
         QTRY_COMPARE(board.backend->changes()[0].toMap()["items"].toList()[0].toMap()["type"].toString(), QString("coffee"));
-        QVERIFY(board.backend->canUndo());
+        QTRY_VERIFY(board.backend->canUndo());
     }
 
     void privateFactsOnlyInTheWindow() {
@@ -1476,6 +1482,248 @@ private slots:
         o.board.backend->openPerson(o.board.id(name));
         QTest::qWait(400);
         QCOMPARE(fetched, 0);
+    }
+
+    // Whatever a file, a journal line or an agent says is text: HTML in it is
+    // shown as it is, and never fetches a picture, which would tell its owner
+    // that this page was opened. Each field asks for a picture of its own name.
+    void nothingInTheFolderIsFetched() {
+        QTcpServer web;
+        QVERIFY(web.listen(QHostAddress::LocalHost));
+        QSet<QString> fetched, rich, shown;
+        connect(&web, &QTcpServer::newConnection, &web, [&] {
+            QTcpSocket *s = web.nextPendingConnection();
+            connect(s, &QTcpSocket::readyRead, s, [&, s] {
+                fetched << QString::fromLatin1(s->readLine()).section(' ', 1, 1).mid(1);
+                s->disconnectFromHost();
+            });
+        });
+        const auto img = [&](const QString &field) { return QString("<img src='http://127.0.0.1:%1/%2'>").arg(web.serverPort()).arg(field); };
+
+        Open o(false, true);
+        const QString &folder = o.board.folder;
+        for (const char *sub : {"people", "orgs", "drafts", ".kin"})
+            QVERIFY(QDir().mkpath(folder + '/' + sub));
+        QVERIFY(write(folder + "/kin.toml", QString("[kinds.client]\nlabel = \"%1\"\nplural = \"%2\"\n").arg(img("kind"), img("kinds")).toUtf8()));
+        QVERIFY(write(folder + "/orgs/o.md", ("---\nid: o-host\nname: \"" + img("org") + "\"\n---\n").toUtf8()));
+        QString next;
+        for (int i = 0; i < 6; ++i)
+            next += QString("- [ ] 2026-12-0%1 %2 [via:: email <a@b.example>] ^k-n%1\n").arg(i + 1).arg(img("followup"));
+        QVERIFY(write(folder + "/people/h.md", ("---\nid: p-host\nname: \"" + img("name") + "\"\nkind: client\norg: o-host\nemails:\n  - \"" + img("email")
+            + "\"\n  - \"" + img("email2") + "\"\nphones:\n  - \"" + img("phone") + "\"\nrhythm: 1w\nhow_we_met: \"" + img("met") + "\"\noutreach: to contact\n---\n\n## Next\n" + next
+            + "\n## Facts\n- <b>Key</b>: " + img("was") + " → " + img("fact") + " (2026-12-01) [via:: note " + img("via") + "] ^k-f\n- Site: https://x.example/" + img("site")
+            + " ^k-g\n\n## Timeline\n- 2026-10-01 mail in: " + img("entry") + " [via:: email <a@b.example>] ^k-t\n\n## Notes\n" + img("notes") + "\n").toUtf8()));
+        QVERIFY(write(folder + "/people/i.md", ("---\nid: p-other\nname: \"Quiet " + img("name2") + "\"\nkind: \"" + img("ownkind") + "\"\nrhythm: 1w\noutreach: replied\n---\n\n## Timeline\n- 2026-10-01 call: "
+            + img("last") + " ^k-u\n").toUtf8()));
+        QVERIFY(write(folder + "/drafts/d-host.md", ("---\nid: d-host\nperson: p-host\nto: \"" + img("email") + "\"\nsubject: \"" + img("subject") + "\"\nby: \"" + img("by")
+            + "\"\nchanged_by: \"" + img("changedby") + "\"\nwritten: 2026-12-14T09:00:00+01:00\n---\n\n" + img("body") + "\n").toUtf8()));
+        QByteArray journal;
+        const auto line = [&](const QString &id, const QString &op, const QString &status, QJsonObject more) {
+            more["id"] = id, more["op"] = op, more["status"] = status, more["host"] = img("host");
+            more["at"] = "2026-12-14T09:0" + QString::number(journal.count('\n')) + ":00+01:00";
+            if (!more.contains("actor"))
+                more["actor"] = img("actor");
+            journal += QJsonDocument(more).toJson(QJsonDocument::Compact) + '\n';
+        };
+        const auto edit = [&](const QString &id, const QString &kind, const QString &before, const QString &after) {
+            return QJsonObject{{"file", "people/h.md"}, {"subject", "p-host"}, {"line", id}, {"kind", kind}, {"before", before}, {"after", after}};
+        };
+        line("c-20261214-090000-aaaa", "record", "applied",
+             {{"source", QJsonObject{{"kind", "said"}, {"quote", img("quote")}}}, {"call", QJsonObject{{"who", img("who")}, {"entry", QJsonObject{{"text", img("call")}}}}},
+              {"echo", img("echo")}, {"edits", QJsonArray{edit("k-t", "entry", {}, "- 2026-10-01 mail in: " + img("logged") + " ^k-t"),
+                                                        edit("k-f", "fact", "- Key: " + img("before") + " ^k-f", "- Key: " + img("before") + " → " + img("after") + " (2026-12-01) ^k-f"),
+                                                        edit("k-n1", "followup", {}, "- [ ] 2026-12-20 " + img("planned") + " ^k-n1")}}});
+        line("c-20261214-090100-bbbb", "record", "refused", {{"source", QJsonObject{{"kind", "email"}, {"ref", "<" + img("ref") + ">"}, {"title", img("title")}}},
+             {"call", QJsonObject{{"who", img("refusedwho")}}}, {"reason", img("reason")}});
+        line("c-20261214-090200-cccc", img("op"), "applied", {{"source", QJsonObject{{"kind", "note"}}}, {"echo", img("echo2")}});
+        const QJsonArray candidates{QJsonObject{{"id", "p-host"}, {"name", img("candidate")}, {"org", img("candidateorg")}, {"why", "name"}}};
+        line("c-20261214-090300-dddd", "record", "pending", {{"source", QJsonObject{{"kind", "said"}, {"quote", img("pendingquote")}}}, {"candidates", candidates},
+             {"echo", "Who?"}, {"call", QJsonObject{{"who", img("pendingwho")}, {"entry", QJsonObject{{"type", "call"}, {"text", "x"}}}}}});
+        for (const QString &id : {QString("eeee"), QString("ffff")})
+            line("c-20261214-090400-" + id, "import", "pending", {{"source", QJsonObject{{"kind", "import"}, {"ref", img("vcf")}, {"at", "2026-12-14T09:04:00"}}}, {"candidates", candidates},
+                 {"call", QJsonObject{{"name", img("card")}, {"org", img("cardorg")}, {"emails", QJsonArray{img("cardemail")}}, {"phones", QJsonArray{img("cardphone")}}}}});
+        QVERIFY(write(folder + "/.kin/changes-other.jsonl", journal));
+        QVERIFY(QDir().mkpath(o.board.privateDir));
+        QVERIFY(write(o.board.privateDir + "/p-host.md", ("- <i>Home</i>: " + img("private") + "\n").toUtf8()));
+        for (const auto &[id, status, outcome] : {std::tuple{"j-20261214-090500-aaaa", "done", "failed"}, {"j-20261214-090600-bbbb", "done", "no answer"}, {"j-20261214-090700-cccc", "queued", ""}})
+            QVERIFY(write(o.board.state + "/jobs/" + id + ".json", QJsonDocument(QJsonObject{{"id", id}, {"sentence", img("sentence")}, {"about", "p-host"}, {"status", status}, {"outcome", outcome},
+                          {"reply", img("reply")}, {"queued", "2026-12-14T09:05:00"}, {"finished", "2026-12-14T09:06:00"}}).toJson()));
+
+        Dispatch agent({}, {}, folder, o.board.dir.path() + "/locks");
+        QCOMPARE(agent.call("set-signature", {{"signature", QJsonObject{{"details", QJsonObject{{"name", img("signature")}}}}}}).json["status"].toString(), QString("applied"));
+
+        QVERIFY(o.start(true));   // with a network, which the real window doesn't have: the labels alone must do
+        o.w->window->resize(1440, 1400);
+        o.board.backend->refresh();
+        QTRY_COMPARE(o.board.backend->drafts().size(), 1);
+
+        // Everything on the screen that holds one of them.
+        static const QRegularExpression field("http://127\\.0\\.0\\.1:\\d+/(\\w+)");
+        std::function<void(QQuickItem *)> read = [&](QQuickItem *from) {
+            if (!from->isVisible())
+                return;
+            if (from->inherits("QQuickText")) {
+                const QString text = from->property("text").toString();
+                const bool plain = from->property("textFormat").toInt() == Qt::PlainText;
+                for (auto it = field.globalMatch(text); it.hasNext();) {
+                    const QString name = it.next().captured(1);
+                    shown << name;
+                    if (!plain && text.contains(QRegularExpression("<img[^>]*/" + name + '\'')))
+                        rich << name;
+                }
+            }
+            for (QQuickItem *child : from->childItems())
+                read(child);
+        };
+        const auto look = [&] {
+            QTest::qWait(60);
+            read(o.w->window->contentItem());
+        };
+        const auto dialog = [&](const char *name) { return o.root()->findChild<QObject *>(name); };
+        const auto shut = [&](const char *name) {
+            look();
+            o.key(Qt::Key_Escape);
+            return QTest::qWaitFor([&] { return !dialog(name)->property("visible").toBool(); }, 5000);
+        };
+
+        look();   // Today, then every group in To review
+        o.key(Qt::Key_Right);
+        for (int i = 0; i < 14; ++i) {
+            o.key(Qt::Key_Down);
+            look();
+        }
+        o.key(Qt::Key_X);
+        look();
+        o.key(Qt::Key_Escape);
+        o.key(Qt::Key_Question, Qt::ShiftModifier);
+        look();
+        o.key(Qt::Key_Escape);
+        QTest::qWait(300);
+        o.key('c');   // Changes, and each of its lines
+        for (int i = 0; i < 14; ++i) {
+            look();
+            o.key(Qt::Key_Down);
+        }
+        o.key('b');   // Outreach, the draft, its dialogs
+        look();
+        o.key(Qt::Key_Right);
+        o.key('g');
+        QTRY_VERIFY(dialog("stand")->property("opened").toBool());
+        QVERIFY(shut("stand"));
+        o.key(Qt::Key_Return);
+        QTRY_VERIFY(dialog("composer")->property("opened").toBool());
+        look();
+        QObject *to = dialog("draftTo");   // which of their addresses
+        QMetaObject::invokeMethod(to->property("popup").value<QObject *>(), "open");
+        QTest::qWait(300);
+        look();
+        QMetaObject::invokeMethod(to->property("popup").value<QObject *>(), "close");
+        QTest::qWait(300);
+        QVERIFY(shut("composer"));
+        o.key('S', Qt::ShiftModifier);
+        QTRY_VERIFY(dialog("send")->property("opened").toBool());
+        look();
+        o.key('p');
+        QVERIFY(shut("send"));
+        o.key('p');   // People, by kind and by search
+        for (int i = 0; i < 4; ++i) {
+            look();
+            o.key(Qt::Key_Tab);
+        }
+        o.key('/');
+        o.type("Quiet");
+        look();
+        o.key(Qt::Key_Escape);
+        QVERIFY(QMetaObject::invokeMethod(o.root(), "openPerson", Q_ARG(QVariant, "p-host")));
+        QTRY_VERIFY(!o.board.backend->person().isEmpty());
+        look();
+        o.key('m');
+        QTRY_VERIFY(dialog("merge")->property("opened").toBool());
+        o.type("Quiet");
+        QTest::qWait(300);
+        QVERIFY(shut("merge"));
+        o.key(Qt::Key_Delete, Qt::ShiftModifier);
+        QTRY_VERIFY(dialog("forget")->property("opened").toBool());
+        QVERIFY(shut("forget"));
+        o.board.backend->setOutreach("p-host", "contacted");   // what Kin says of it at the bottom
+        QTest::qWait(400);
+        look();
+        o.board.backend->undo("c-20261214-090000-aaaa", 1);   // changed since: which of the two?
+        QTRY_VERIFY(dialog("conflict")->property("opened").toBool());
+        QVERIFY(shut("conflict"));
+        QTest::qWait(300);
+
+        const auto list = [](const QSet<QString> &names) {
+            QStringList sorted(names.cbegin(), names.cend());
+            sorted.sort();
+            return sorted.join(' ');
+        };
+        QSet<QString> missing;
+        for (const char *name : {"name", "name2", "org", "kind", "kinds", "ownkind", "email", "email2", "phone", "met", "followup", "was", "fact", "site", "entry", "notes", "private",
+                                 "subject", "by", "changedby", "body", "actor", "quote", "logged", "before", "after", "planned", "reason", "refusedwho", "call", "op", "echo2",
+                                 "candidate", "candidateorg", "pendingquote", "pendingwho", "vcf", "card", "sentence", "reply", "signature"})
+            if (!shown.contains(name))
+                missing << name;
+        const QString found = "fetched: " + list(fetched) + "\nnot as plain text: " + list(rich) + "\nnever on the screen: " + list(missing);
+        QVERIFY2(fetched.isEmpty() && rich.isEmpty() && missing.isEmpty(), qPrintable(found));
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    // The same from the other side: whatever QML asks for, it gets nothing from outside.
+    void qmlHasNoNetwork() {
+        QTcpServer web;
+        QVERIFY(web.listen(QHostAddress::LocalHost));
+        int fetched = 0;
+        connect(&web, &QTcpServer::newConnection, &web, [&] { ++fetched; web.nextPendingConnection()->disconnectFromHost(); });
+        QImage dot(1, 1, QImage::Format_RGB32);
+        QByteArray png;
+        QBuffer buffer(&png);
+        QVERIFY(buffer.open(QIODevice::WriteOnly) && dot.save(&buffer, "PNG"));
+        const QString there = "http://127.0.0.1:" + QString::number(web.serverPort());
+        const QByteArray qml = QString(R"(import QtQuick
+            Item {
+                property bool drawn: inside.status === Image.Ready
+                property bool answered: false
+                Image { source: "%1/image" }
+                Image { id: inside; source: "data:image/png;base64,%2" }
+                Text { textFormat: Text.StyledText; text: "<img src='%1/styled'>" }
+                Text { textFormat: Text.RichText; text: "<img src='%1/rich'>" }
+                Component.onCompleted: {
+                    const ask = new XMLHttpRequest();
+                    ask.onreadystatechange = () => { if (ask.readyState === XMLHttpRequest.DONE) answered = true; };
+                    ask.open("GET", "%1/ask");
+                    ask.send();
+                }
+            })").arg(there, QString::fromLatin1(png.toBase64())).toUtf8();
+        for (const bool network : {true, false}) {
+            fetched = 0;
+            NoNetwork nothing;
+            QQmlEngine engine;
+            engine.setOutputWarningsToStandardError(false);
+            if (!network)
+                engine.setNetworkAccessManagerFactory(&nothing);
+            QQmlComponent component(&engine);
+            component.setData(qml, QUrl("qrc:/there.qml"));
+            const std::unique_ptr<QObject> made(component.create());
+            QVERIFY2(made, qPrintable(component.errorString()));
+            QTRY_VERIFY(made->property("drawn").toBool());
+            QTRY_VERIFY(made->property("answered").toBool());
+            QTest::qWait(300);
+            QVERIFY2(network ? fetched >= 4 : fetched == 0, qPrintable(QString::number(fetched)));
+        }
+    }
+
+    // Qt guesses the format of a label that doesn't say it, so every label is a
+    // PlainLabel, or says that it is HTML and escapes what it shows.
+    void everyLabelSaysItsFormat() {
+        const QDir source(KIN_FIXTURES "/../../src");
+        for (const QString &name : source.entryList({"*.qml"}, QDir::Files)) {
+            QFile file(source.filePath(name));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QString code = QString::fromUtf8(file.readAll());
+            static const QRegularExpression label("\\b(Label|Text) \\{"), format("\\btextFormat: Text\\.");
+            QVERIFY2(code.count(label) == code.count(format), qPrintable(name + " has a label without a textFormat; use PlainLabel"));
+        }
     }
 
     void unsureAsksYou() {
