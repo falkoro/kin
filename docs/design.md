@@ -247,7 +247,9 @@ started it, and when `OMARCHY_LOOK_KEYS` presses its keys.
 There is no MCP tool. Over HTTP there is no command that sends, only the two that
 keep the books, and those refuse any client but the command line and the window.
 An MCP client never goes by the owner's names: one that calls itself `cli` or
-`window`, in any spelling, is written down as `mcp`. Over HTTP the `Kin-Client`
+`window`, whatever the case, spaces or invisible characters, is written down as
+`mcp`. (Letters of another alphabet that look the same aren't caught, but the
+window never calls those "you".) Over HTTP the `Kin-Client`
 header is what the window and the command line use, so there exactly `cli` or
 `window` counts as you, and anything that only looks like it becomes `api`.
 That stops mistakes, not malice: whoever holds a device token can write false
