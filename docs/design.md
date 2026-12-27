@@ -232,6 +232,32 @@ by a script, is any other program.
 An unsure draft can't be sent, changed or dropped until you say what happened.
 Kin never decides that by itself, since a wrong guess sends a mail twice.
 
+**`kin-graph`** (`src/kingraph.cpp`) is such a mail program, for Microsoft Graph;
+the README has its setup. It is a program of its own, so Kin itself never holds a
+key, and it takes only what Kin writes: a known set of headers, one `To` that is
+exactly the address it was told, and a `From` that its settings allow. Anything
+else is refused before it touches the network. It signs in as an app (client
+credentials, with a certificate or a secret), keeps the token in memory for that
+one mail, and posts the mail to `/users/<sender>/sendMail`.
+
+| What happened | Exit code | The draft |
+|---|---|---|
+| Graph answered 202 | 0 | gone |
+| wrong arguments | 64 | stays |
+| the mail isn't one it sends; Graph answered 400 or 413 | 65 | stays |
+| no connection, or the sign-in service is down; Graph answered 429 | 69 | stays |
+| the sender isn't allowed; the sign-in is refused; Graph answered 401 or 403 | 77 | stays |
+| the settings or the key are wrong; Graph answered 404 | 78 | stays |
+| Graph was given some of the mail, and gave any other answer or none | 75 | unsure |
+
+The mail goes out once. Nothing is retried, no redirect is followed, and each
+request has a connection of its own. Qt sends some requests again by itself when a
+connection drops, and which ones differs per version, so the body is one that can't
+be read twice (`src/onceonly.h`); whether Qt took any of it also tells "never left"
+from "unsure". All the waiting together ends well within Kin's 2 minutes. There is
+no setting for another server: the tests use `kin-graph-test`, the same source built
+with one, which talks to 127.0.0.1 only and is never installed.
+
 **Undo.** A sent mail can't be unsent, so its change can't be undone, and undoing
 the draft's own change doesn't bring it back. **Merge** moves drafts along and
 keeps the status that is furthest; a "not interested" on either side stays.
@@ -360,6 +386,7 @@ empty volume it creates the folder and prints how to add the first token.
 On each computer:
 
 ```
+~/.config/kin/graph.toml   for kin-graph: tenant, client, senders, and where the certificate or secret is
 ~/.config/kin/kin.toml     [server] url = "https://…" (and [agent] command, model, own_settings; [mail] from, command)
 ~/.config/kin/token        this computer's token, mode 600
 ```
@@ -516,6 +543,10 @@ its slashes stay put.
   home, and `tools/measure_agent.py` with the fake agent. `kin send` runs in a
   pseudo-terminal with `tests/fake_sendmail.py`, which only writes down what it
   is given; no test sends a mail.
+- `test_graph.py`: `kin-graph` against a sign-in and a Graph on this computer
+  (`tests/fake_graph.py`), alone and behind `kin send`: every answer, refusal and
+  dropped connection, and that no mail is ever sent twice. Nothing in it talks to
+  Microsoft.
 - `test_mcp.py`: MCP over stdio.
 - `test_server.py`: `kin serve` over HTTP, tokens, MCP over HTTP, the HTTP
   parser's refusals, forget and backups.
