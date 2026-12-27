@@ -10,6 +10,8 @@ Item {
     property bool active
     signal open(string id)
     signal gone()
+    signal write(var person)
+    signal stand(var person)
     function clear() {}
     function focusSearch() {}
 
@@ -46,6 +48,8 @@ Item {
         enabled: page.active && page.selLine !== null
         onActivated: backend.openSource({ ref: page.selLine.via.replace(/^\S+\s*/, "") })
     }
+    Shortcut { sequence: "W"; enabled: page.active && page.p.id !== undefined; onActivated: page.write(page.p) }
+    Shortcut { sequence: "G"; enabled: page.active && page.p.id !== undefined; onActivated: page.stand(page.p) }
     Shortcut { sequence: "M"; enabled: page.active && page.p.id !== undefined; onActivated: merging.open() }
     Shortcut { sequence: "Shift+Del"; enabled: page.active && page.p.id !== undefined; onActivated: forgetting.open() }
 
@@ -86,7 +90,9 @@ Item {
                 font.pixelSize: theme.textSize + 4
                 elide: Text.ElideRight
             }
-            KeyHint { key: "e"; word: qsTr("edit the file") }
+            KeyHint { key: "w"; word: qsTr("write e-mail") }
+            KeyHint { key: "g"; word: qsTr("where they stand"); Layout.leftMargin: 10 }
+            KeyHint { key: "e"; word: qsTr("edit the file"); Layout.leftMargin: 10 }
             KeyHint { key: "Esc"; word: qsTr("back"); Layout.leftMargin: 10 }
         }
         RowLayout {
@@ -103,16 +109,17 @@ Item {
                            ? qsTr("Today, %1").arg(page.p.last_contact.type)
                            : qsTr("%1, %2").arg(Words.shortDate(page.p.last_contact.date, translator.language)).arg(page.p.last_contact.type))
                         : qsTr("never")],
+                    [qsTr("Outreach"), Words.outreach(page.p.outreach || "", translator.language)],
                     [qsTr("File"), backend.remote ? (page.p.file || "") : backend.where + "/" + (page.p.file || "")]
                 ]
                 delegate: ColumnLayout {
                     required property var modelData
                     spacing: 6
                     Layout.fillWidth: false
-                    Layout.maximumWidth: 360
+                    Layout.maximumWidth: 300
                     Label { text: modelData[0]; color: theme.secondary; font.pixelSize: theme.textSize + 1 }
                     Label {
-                        Layout.maximumWidth: 360
+                        Layout.maximumWidth: 300
                         text: modelData[1].charAt(0).toUpperCase() + modelData[1].slice(1)
                         color: theme.text
                         font.pixelSize: theme.textSize + 2

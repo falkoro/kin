@@ -12,6 +12,8 @@
 #include <QUrl>
 
 #include "agent.h"
+#include "mail.h"
+#include "outbound.h"
 #include "portalfilepicker.h"
 #include "privatestore.h"
 #include "shortform.h"
@@ -40,7 +42,7 @@ QVariantMap item(const QJsonObject &change, int index, const QJsonObject &edit, 
         fact(R"(^- ([^:]+): (.*)$)");
     const QString op = change["op"].toString(), kind = edit["kind"].toString(), subject = edit["subject"].toString();
     QVariantMap i{{"change", change["id"].toString()}, {"edit", index}, {"person", subject}, {"name", names.value(subject, subject)},
-                  {"label", op == "record" || op == "log" ? kind : op}, {"kind", kind}, {"undone", change["undone"].toBool()},
+                  {"label", op == "record" || op == "log" || op == "mail_sent" ? kind : op}, {"kind", kind}, {"undone", change["undone"].toBool()},
                   {"file", edit["file"].toString()}, {"before", edit["before"].toString()}, {"after", edit["after"].toString()}};
     const QString after = clean(edit["after"].toString()), before = clean(edit["before"].toString());
     if (kind == "entry") {
@@ -58,6 +60,17 @@ QVariantMap item(const QJsonObject &change, int index, const QJsonObject &edit, 
         i["key"] = now.hasMatch() ? now.captured(1) : was.captured(1);
         i["value"] = now.hasMatch() ? factValue(now.captured(2)) : QString();
         i["was"] = was.hasMatch() ? factValue(was.captured(2)) : QString();
+    } else if (kind == "outreach") {
+        i["text"] = after.section(':', 1).trimmed();
+    } else if (kind == "draft") {
+        // The mail in it, not the file around it.
+        for (const QString side : {"before", "after"}) {
+            const Draft d = draftFrom({}, PersonText(edit[side].toString()));
+            if (d.subject.isEmpty())
+                continue;
+            i[side] = d.to + '\n' + d.subject + "\n\n" + d.text;
+            i["text"] = d.subject;
+        }
     } else {
         i["text"] = after.isEmpty() ? before : after;
     }
@@ -83,6 +96,7 @@ Backend::Backend(Dispatch dispatch, const QString &stateDir, const QString &priv
     // (and its writer, in local mode) is only ever used by one thread.
     m_pool.setMaxThreadCount(1);
     Actor actor = m_dispatch->actor();
+    m_openedBy = actor.client;
     actor.client = "window";
     m_dispatch->setActor(actor);
     m_opener = !QStandardPaths::findExecutable("omarchy-launch-editor").isEmpty() ? "omarchy-launch-editor" : "xdg-open";
@@ -202,24 +216,30 @@ void Backend::setQuery(const QString &query) {
 }
 
 void Backend::run(const QString &name, const QJsonObject &args, std::function<void(const CommandResult &)> after) {
+    act(name.isEmpty() ? std::function<CommandResult()>() : [this, name, args] { return m_dispatch->call(name, args); }, after);
+}
+
+void Backend::act(std::function<CommandResult()> action, std::function<void(const CommandResult &)> after) {
     // The app stays up, windowless, until a write it was given has finished.
     auto lock = std::make_shared<QEventLoopLocker>();
     const QString open = m_openId;
     ++m_busy;
-    m_pool.start([this, name, args, after, open, lock] {
+    m_pool.start([this, action, after, open, lock] {
         Snapshot s;
-        if (!name.isEmpty())
-            s.action = m_dispatch->call(name, args);
+        if (action)
+            s.action = action();
         s.today = m_dispatch->call("today", {});
         if (s.today.error.isEmpty()) {
             s.people = m_dispatch->call("people", {});
             s.changes = m_dispatch->call("changes", {{"limit", 1000}});
+            s.outreach = m_dispatch->call("outreach", {});
+            s.outbox = m_dispatch->call("outbox", {});
             if (!open.isEmpty())
                 s.show = m_dispatch->call("show", {{"person", open}});
         }
-        QMetaObject::invokeMethod(this, [this, s, name, after, lock] {
+        QMetaObject::invokeMethod(this, [this, s, action, after, lock] {
             --m_busy;
-            if (!name.isEmpty()) {
+            if (action) {
                 const QString status = s.action.json["status"].toString();
                 if (!s.action.error.isEmpty() && !cantReach(s.action.error))
                     m_notice = s.action.error;
@@ -227,7 +247,7 @@ void Backend::run(const QString &name, const QJsonObject &args, std::function<vo
                     emit conflict(s.action.json.toVariantMap());
                 else if (status == "refused" || status == "failed")
                     m_notice = s.action.json["reason"].toString();
-                if (after && s.action.error.isEmpty())
+                if (after)
                     after(s.action);
             }
             apply(s);
@@ -245,7 +265,7 @@ void Backend::apply(const Snapshot &s) {
         m_online = !cantReach(error);
         m_problem = m_online ? error : QString();
         m_owed.clear(), m_quiet.clear(), m_review.clear(), m_people.clear(), m_kinds.clear(), m_changes.clear(), m_found.clear();
-        m_person.clear(), m_counts.clear();
+        m_person.clear(), m_counts.clear(), m_outreach.clear(), m_drafts.clear();
         m_changeCount = 0;
         m_clearDeck = false;
         emit changed();
@@ -266,6 +286,9 @@ void Backend::apply(const Snapshot &s) {
             QMetaObject::invokeMethod(this, [this, id] { emit added(id); }, Qt::QueuedConnection);
         m_openName.clear();
     }
+
+    m_outreach = s.outreach.json["outreach"].toArray().toVariantList();
+    m_drafts = s.outbox.json["drafts"].toArray().toVariantList();
 
     const QJsonObject t = s.today.json;
     m_owed = t["owed"].toArray().toVariantList();
@@ -318,7 +341,8 @@ QVariantList Backend::group(const QJsonArray &changes, const QHash<QString, QStr
     for (const QJsonValue &v : changes) {
         const QJsonObject c = v.toObject();
         const QString op = c["op"].toString(), status = c["status"].toString();
-        if (op == "seen")
+        // The mark Kin sets before it sends; what came of it has a line of its own.
+        if (op == "seen" || (op == "mail_started" && status == "applied"))
             continue;
         const QJsonObject call = c["call"].toObject();
         const QString who = call["who"].toString();
@@ -358,9 +382,12 @@ QVariantList Backend::group(const QJsonArray &changes, const QHash<QString, QStr
             items << QVariantMap{{"change", c["id"].toString()}, {"edit", -1}, {"label", "refused"}, {"kind", "refused"},
                                  {"name", who}, {"text", c["reason"].toString()}, {"undone", false}};
         } else {
-            const QJsonArray edits = c["edits"].toArray();
-            for (int i = 0; i < edits.size(); ++i)
-                items << item(c, i, edits[i].toObject(), names);
+            const bool kept = op == "mail_not_sent" || op == "mail_unsure";   // the draft is still there; its echo says why
+            const QJsonArray edits = kept ? QJsonArray() : c["edits"].toArray();
+            for (int i = 0; i < edits.size(); ++i) {
+                if (op != "mail_sent" || edits[i]["kind"].toString() != "draft")
+                    items << item(c, i, edits[i].toObject(), names);
+            }
             if (edits.isEmpty())
                 items << QVariantMap{{"change", c["id"].toString()}, {"edit", -1}, {"label", op}, {"kind", op},
                                      {"name", names.value(who, who)}, {"text", c["echo"].toString()}, {"undone", c["undone"].toBool()}};
@@ -693,6 +720,53 @@ void Backend::forget(const QString &person) {
             closePerson();
         emit forgotten(m_notice);
     });
+}
+
+QString Backend::cantSend() const { return isOwner(m_openedBy) ? mailOff(m_dispatch->settings()) : onlyTheOwner(m_openedBy); }
+
+void Backend::setOutreach(const QString &person, const QString &status) {
+    run("set-outreach", {{"person", person}, {"status", status}}, [this](const CommandResult &r) { mine(r); });
+}
+
+void Backend::saveDraft(const QString &person, const QString &draft, const QString &to, const QString &subject, const QString &text) {
+    QJsonObject args{{"to", to}, {"subject", subject}, {"text", text}, {"source", QJsonObject{{"kind", "typed"}}}};
+    args[draft.isEmpty() ? "person" : "draft"] = draft.isEmpty() ? person : draft;
+    act([this, args, draft] { return m_dispatch->call(draft.isEmpty() ? "draft" : "change-draft", args); }, [this](const CommandResult &r) {
+        mine(r);
+        emit drafted(!r.error.isEmpty() ? r.error : r.json["reason"].toString());
+    });
+}
+
+void Backend::dropDraft(const QString &draft) {
+    run("drop-draft", {{"draft", draft}}, [this](const CommandResult &r) { mine(r); });
+}
+
+void Backend::sendDraft(const QVariantMap &draft) {
+    if (const QString why = cantSend(); !why.isEmpty()) {
+        m_notice = why;
+        emit changed();
+        return;
+    }
+    act([this, draft] { return sendMail(*m_dispatch, QJsonObject::fromVariantMap(draft)); }, [this](const CommandResult &r) {
+        if (!r.error.isEmpty())
+            return;
+        m_notice = r.json["reason"].toString();
+        // Ctrl+Z after it says that a mail can't be unsent.
+        if (r.code == 0 && !r.json["change"].toString().isEmpty())
+            m_undo << r.json["change"].toString();
+        // Once the lists are fresh, so the dialog shows the draft as it is now.
+        if (r.json["changed"].toBool())
+            QMetaObject::invokeMethod(this, [this, id = r.json["draft"].toString()] { emit draftChanged(id); }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::settleDraft(const QVariantMap &draft, bool sent) {
+    if (!isOwner(m_openedBy)) {
+        m_notice = onlyTheOwner(m_openedBy);
+        emit changed();
+        return;
+    }
+    act([this, draft, sent] { return settleMail(*m_dispatch, QJsonObject::fromVariantMap(draft), sent); }, {});
 }
 
 void Backend::addPerson(const QString &name) {

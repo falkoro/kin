@@ -53,6 +53,8 @@ ColumnLayout {
             return item.was ? qsTr("%1: %2 <font color=\"%4\">(was %3)</font>").arg(escaped(item.key)).arg(escaped(item.value))
                                 .arg(escaped(item.was)).arg(theme.secondary)
                             : qsTr("%1: %2").arg(escaped(item.key)).arg(escaped(item.value));
+        case "outreach":
+            return escaped(Words.outreach(item.text));
         case "refused":
             return escaped(item.name) + " <font color=\"" + theme.secondary + "\">" + escaped(item.text) + "</font>";
         default:

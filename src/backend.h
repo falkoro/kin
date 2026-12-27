@@ -32,6 +32,10 @@ class Backend : public QObject {
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY changed)
     Q_PROPERTY(QVariantMap person READ person NOTIFY changed)         // the open person, with local private facts
     Q_PROPERTY(QVariantList changes READ changes NOTIFY changed)      // groups for Changes, newest first
+    Q_PROPERTY(QVariantList outreach READ outreach NOTIFY changed)    // a list of people per status
+    Q_PROPERTY(QVariantList drafts READ drafts NOTIFY changed)        // the outbox
+    Q_PROPERTY(QString mailFrom READ mailFrom CONSTANT)
+    Q_PROPERTY(QString cantSend READ cantSend CONSTANT)               // why this window can't send, or ""
     Q_PROPERTY(QString today READ today CONSTANT)
     Q_PROPERTY(QString where READ where CONSTANT)                     // "~/Kin" or the server's host
     Q_PROPERTY(bool remote READ remote CONSTANT)
@@ -59,6 +63,10 @@ public:
     // swaps it for a fake rather than reach the real queue.
     void setRunner(const QString &program) { m_runner = program; }
 
+    // Who opened this window: only its owner may send from it, not an agent
+    // that started it or a script that presses its keys.
+    void setOpenedBy(const QString &client) { m_openedBy = client; }
+
     QVariantList owed() const { return m_owed; }
     QVariantList quiet() const { return m_quiet; }
     QVariantList review() const { return m_review; }
@@ -71,6 +79,10 @@ public:
     void setQuery(const QString &query);
     QVariantMap person() const { return m_person; }
     QVariantList changes() const { return m_changes; }
+    QVariantList outreach() const { return m_outreach; }
+    QVariantList drafts() const { return m_drafts; }
+    QString mailFrom() const { return m_dispatch->settings().mailFrom.trimmed(); }
+    QString cantSend() const;
     QString today() const { return m_today.toString(Qt::ISODate); }
     QString where() const;
     bool remote() const { return m_dispatch->remote(); }
@@ -116,6 +128,11 @@ public:
     Q_INVOKABLE void merge(const QString &keep, const QString &gone);
     Q_INVOKABLE void forget(const QString &person);
     Q_INVOKABLE void addPerson(const QString &name);
+    Q_INVOKABLE void setOutreach(const QString &person, const QString &status);
+    Q_INVOKABLE void saveDraft(const QString &person, const QString &draft, const QString &to, const QString &subject, const QString &text);   // draft "" writes a new one
+    Q_INVOKABLE void dropDraft(const QString &draft);
+    Q_INVOKABLE void sendDraft(const QVariantMap &draft);                // as the dialog showed it, after you confirmed
+    Q_INVOKABLE void settleDraft(const QVariantMap &draft, bool sent);   // you looked in your Sent folder
     Q_INVOKABLE void retryJob(const QString &job);
     Q_INVOKABLE void dismissNotice() { m_notice.clear(); emit changed(); }
 
@@ -129,12 +146,15 @@ signals:
     void conflict(const QVariantMap &versions);   // undo found the line edited since
     void added(const QString &id);   // someone added from the window, now in the list
     void forgotten(const QString &message);
+    void drafted(const QString &problem);       // a draft was saved, or why not
+    void draftChanged(const QString &draft);    // it changed after you read it, so it wasn't sent
 
 private:
-    struct Snapshot { CommandResult action, today, people, changes, show; };
+    struct Snapshot { CommandResult action, today, people, changes, show, outreach, outbox; };
     // Runs a command (or none) and then reads everything again, on the worker;
     // after() and apply() run back on the window's thread.
     void run(const QString &name, const QJsonObject &args, std::function<void(const CommandResult &)> after = {});
+    void act(std::function<CommandResult()> action, std::function<void(const CommandResult &)> after);
     void apply(const Snapshot &s);
     void mine(const CommandResult &r);   // the window's own change, for Ctrl+Z
     void readJobs();
@@ -146,9 +166,9 @@ private:
     std::unique_ptr<Dispatch> m_dispatch;
     QThreadPool m_pool;
     FilePicker *m_picker = nullptr;
-    QString m_stateDir, m_privateDir, m_kin, m_runner, m_opener, m_openId, m_openName, m_query, m_seenAt, m_notice, m_problem, m_newest;
+    QString m_stateDir, m_privateDir, m_kin, m_runner, m_opener, m_openId, m_openName, m_query, m_seenAt, m_notice, m_problem, m_newest, m_openedBy;
     QDate m_today;
-    QVariantList m_owed, m_quiet, m_review, m_people, m_kinds, m_found, m_changes, m_agentGroups;
+    QVariantList m_owed, m_quiet, m_review, m_people, m_kinds, m_found, m_changes, m_agentGroups, m_outreach, m_drafts;
     QVariantMap m_counts, m_person, m_personJson;
     QHash<QString, QString> m_names;
     QHash<QString, QJsonArray> m_candidates;

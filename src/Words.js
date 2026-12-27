@@ -142,6 +142,23 @@ function kinds(key, kinds) {
     }
 }
 
+// Where someone stands in outreach.
+function outreach(status) {
+    switch (status) {
+    case "to contact": return qsTr("To contact");
+    case "contacted": return qsTr("Contacted");
+    case "replied": return qsTr("Replied");
+    case "not interested": return qsTr("Not interested");
+    default: return status || qsTr("none");
+    }
+}
+
+// Who wrote a draft, and who changed it since: "by Claude, 09:12; changed by you".
+function writtenBy(draft, today) {
+    const by = qsTr("by %1, %2").arg(agent(draft.by)).arg(when(draft.written, today));
+    return draft.changed_by ? qsTr("%1; changed by %2").arg(by).arg(agent(draft.changed_by)) : by;
+}
+
 // The agent's name from an actor: "claude-code on laptop" → "Claude".
 function agent(actor) {
     const client = (actor || "").split(" on ")[0];
@@ -223,6 +240,13 @@ function label(item) {
     case "undo": return qsTr("Undid");
     case "choose": return qsTr("Chosen");
     case "refused": return qsTr("Refused");
+    case "outreach":
+    case "set_outreach": return qsTr("Outreach");
+    case "draft":
+    case "change_draft": return qsTr("Draft");
+    case "drop_draft": return qsTr("Dropped");
+    case "mail_not_sent":
+    case "mail_unsure": return qsTr("Outbox");
     default: return item.label;
     }
 }

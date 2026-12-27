@@ -227,6 +227,8 @@ Item {
                             color: modelData[1] !== "" ? theme.text : theme.secondary
                             font.family: "monospace"
                             font.pixelSize: theme.textSize + 1
+                            maximumLineCount: 11   // a draft can be long; its file has all of it
+                            elide: Text.ElideRight
                             wrapMode: Text.WrapAnywhere
                         }
                     }
