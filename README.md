@@ -213,7 +213,15 @@ This does three things:
 Leave `[server]` out of `kin.toml` and Kin reads and writes `~/Kin` on this
 computer (or the folder in `KIN_DIR`). The first write creates it. Every
 command, the window and `kin skill install` work the same way. A lock
-makes processes on one computer write one at a time.
+makes processes on one computer write one at a time. `kin add-new` after an
+import adds everyone in one go: with thousands of new people, other writes wait
+and may say that nothing was changed, and the nightly backup of a server waits
+too.
+
+After an update, restart every Kin program that uses the same folder: the
+window, `kin mcp` in your agents, and a server, which has to be the same
+version. An older Kin still running reads the folder before it waits for its
+turn, so it can still lose a change.
 
 The folder is plain files, so your usual backup covers it.
 

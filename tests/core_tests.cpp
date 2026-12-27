@@ -7,8 +7,13 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 
+#include <csignal>
 #include <filesystem>
 #include <thread>
+
+#include <dirent.h>
+#include <dlfcn.h>
+#include <sys/resource.h>
 
 #include "agent.h"
 #include "commands.h"
@@ -28,6 +33,41 @@
 #include "vault.h"
 #include "vcard.h"
 #include "writer.h"
+
+// On btrfs, a file that is replaced while its folder is listed can be missing
+// from that listing. This does so every time, on any disk: whoever lists the
+// folder of `beingReplaced` has it replaced meanwhile and doesn't see it, in
+// every other listing or, with `always`, in all of them.
+namespace listing {
+std::string beingReplaced;   // the whole path; empty: list as usual
+bool always = false;
+std::atomic<int> listings;   // of its folder, so far
+}
+
+extern "C" dirent *readdir(DIR *dir) {
+    static const auto next = reinterpret_cast<dirent *(*)(DIR *)>(dlsym(RTLD_NEXT, "readdir"));
+    static thread_local bool met = false;
+    for (;;) {
+        dirent *entry = next(dir);
+        if (!entry && met) {
+            met = false;
+            ++listing::listings;
+        }
+        if (!entry || listing::beingReplaced.empty())
+            return entry;
+        const std::filesystem::path file(listing::beingReplaced);
+        if (file.filename() != entry->d_name)
+            return entry;
+        if (!met && (listing::always || listing::listings % 2 == 0)) {
+            const std::string aside = file.parent_path().parent_path() / "aside";
+            std::filesystem::copy_file(file, aside, std::filesystem::copy_options::overwrite_existing);
+            std::filesystem::rename(aside, file);
+        }
+        met = true;
+        if (!listing::always && listing::listings % 2)
+            return entry;
+    }
+}
 
 namespace {
 
@@ -1061,6 +1101,129 @@ private slots:
         std::filesystem::rename((b.dir.path() + "/people/new.tmp").toStdString(), file.toStdString());
         QVERIFY(!b.w().setFact("Sanne", "Colour", "red", said, Actor{}, kToday).change.isEmpty());
         QVERIFY(b.read("people/sanne-bakker.md").contains("Colour: tan → red"));
+    }
+
+    void aFileBeingReplacedIsStillThere() {
+        const auto reset = qScopeGuard([] { listing::beingReplaced.clear(), listing::always = false; });
+        for (const auto &[command, args, status] :
+             {std::tuple{QString("log"), QJsonObject{{"person", "Sanne Bakker"}, {"what", "Wants 40 seats"}}, QString("applied")},
+              {QString("fact"), QJsonObject{{"person", "Sanne"}, {"key", "Colour"}, {"value", "red"}}, QString("applied")},
+              {QString("new"), QJsonObject{{"name", "Sanne Bakker"}}, QString("pending")}}) {
+            Board b;
+            listing::beingReplaced = (b.dir.path() + "/people/sanne-bakker.md").toStdString();
+            listing::listings = 0;
+            const CommandResult r = elsewhere(b, command, args);
+            QVERIFY(listing::listings > 1);
+            listing::beingReplaced.clear();
+            QCOMPARE(r.json["status"].toString(), status);
+            QCOMPARE(b.peopleFiles().size(), 3);
+        }
+        // Whoever read it before knows it, however often a listing leaves it out.
+        Board b;
+        b.w().vault().refresh();
+        listing::beingReplaced = (b.dir.path() + "/people/sanne-bakker.md").toStdString();
+        listing::always = true;
+        QCOMPARE(b.w().setFact("Sanne", "Colour", "red", said, Actor{}, kToday).status, QString("applied"));
+        QVERIFY(QFile::remove(b.dir.path() + "/people/sanne-bakker.md"));   // and once it is gone, it is
+        b.w().vault().refresh();
+        QVERIFY(!b.w().vault().byId("p-7f3k"));
+    }
+
+    // With thousands of files the first look takes a while, and everyone else
+    // would wait for it. What it saw may be old by the time the turn comes.
+    void theFirstLookHoldsUpNobodyAndDecidesNothing() {
+        const auto reset = qScopeGuard([] { listing::beingReplaced.clear(); });
+        for (const auto &[command, args] : {std::pair{QString("log"), QJsonObject{{"person", "Sanne"}, {"what", "Wants 40 seats"}}},
+                                            {QString("fact"), QJsonObject{{"person", "Sanne"}, {"key", "Colour"}, {"value", "red"}}},
+                                            {QString("done"), QJsonObject{{"person", "Sanne"}, {"line", "k-81"}}},
+                                            {QString("set-outreach"), QJsonObject{{"person", "Sanne"}, {"status", "contacted"}}},
+                                            {QString("merge"), QJsonObject{{"keep", "p-j4n5"}, {"gone", "Sanne"}}},
+                                            {QString("forget"), QJsonObject{{"person", "Sanne"}, {"yes", true}}}}) {
+            Board b;
+            auto other = std::make_unique<FolderLock>(b.dir.path(), b.locks.path());
+            QVERIFY(other->take(0));
+            listing::beingReplaced = (b.dir.path() + "/people/jan-smit.md").toStdString();
+            listing::listings = 0;
+            CommandResult r;
+            std::thread writing([&, command = command, args = args] { r = elsewhere(b, command, args); });
+            const bool looked = QTest::qWaitFor([] { return listing::listings > 1; }, 5000);
+            QTest::qSleep(50);
+            // Now there are two of them, so nobody can say which one was meant.
+            put(b.dir.path(), "people/sanne-visser.md", person("id: p-s4n2\nname: Sanne Visser"));
+            other.reset();
+            writing.join();
+            listing::beingReplaced.clear();
+            QVERIFY(looked);
+            QVERIFY2(r.json["status"].toString() != "applied", qPrintable(command));
+            QCOMPARE(b.read("people/sanne-bakker.md"), QString::fromUtf8(sanneBefore));
+        }
+    }
+
+    // In a burst of writes the folder is free for a moment between two of them.
+    void aWaitingWriteTakesTheFirstChance() {
+        Board b;
+        auto other = std::make_unique<FolderLock>(b.dir.path(), b.locks.path());
+        QVERIFY(other->take(0));
+        qint64 waited = -1;
+        QElapsedTimer since;
+        std::thread writing([&] {
+            FolderLock mine(b.dir.path(), b.locks.path());
+            if (mine.take(10000))
+                waited = since.elapsed();
+        });
+        QTest::qSleep(1700);
+        since.start();
+        other.reset();
+        writing.join();
+        QVERIFY(waited >= 0);
+        QVERIFY2(waited < 700, qPrintable(QString::number(waited)));
+    }
+
+    // Looking for problems writes nothing, so it waits for nobody.
+    void lintWaitsOnlyToFix() {
+        Board b;
+        put(b.dir.path(), "people/jan-smit.md", person("id: p-7f3k\nname: Jan Smit"));   // Sanne's id
+        FolderLock other(b.dir.path(), b.locks.path());
+        QVERIFY(other.take(0));
+        QElapsedTimer timer;
+        timer.start();
+        const CommandResult r = elsewhere(b, "lint", {});
+        QVERIFY(timer.elapsed() < 5000);
+        QVERIFY(!r.json.contains("status"));
+        QVERIFY(!r.json["problems"].toArray().isEmpty());
+        QVERIFY(b.journalLines().isEmpty());
+    }
+
+    // A full disk cuts the line it was writing off in the middle.
+    void theJournalGoesOnAfterACutOffLine() {
+        Board b;
+        QCOMPARE(b.w().setFact("Sanne", "Colour", "red", said, Actor{}, kToday).status, QString("applied"));
+        const QString file = b.dir.path() + "/.kin/changes-test.jsonl";
+        const QByteArray whole = b.read(".kin/changes-test.jsonl").toUtf8();
+        put(b.dir.path(), ".kin/changes-test.jsonl", whole + whole.left(100));   // what an earlier Kin left behind
+        const Result after = b.w().setFact("Sanne", "Colour", "blue", said, Actor{}, kToday);
+        QCOMPARE(after.status, QString("applied"));
+        Journal journal(b.dir.path(), "test");
+        QCOMPARE(journal.all().size(), 2);
+        QVERIFY(journal.find(after.change));
+        QCOMPARE(b.w().undo(after.change, -1, Actor{}).status, QString("applied"));
+        QVERIFY(b.read(".kin/changes-test.jsonl").startsWith(QString::fromUtf8(whole)));
+
+        // And a line that doesn't fit leaves nothing behind.
+        const qint64 size = QFileInfo(file).size();
+        rlimit before;
+        getrlimit(RLIMIT_FSIZE, &before);
+        rlimit small = before;
+        small.rlim_cur = rlim_t(size) + 50;
+        const auto old = std::signal(SIGXFSZ, SIG_IGN);
+        setrlimit(RLIMIT_FSIZE, &small);
+        QString error;
+        const bool written = journal.append(*journal.find(after.change), &error);
+        setrlimit(RLIMIT_FSIZE, &before);
+        std::signal(SIGXFSZ, old);
+        QVERIFY(!written);
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(QFileInfo(file).size(), size);
     }
 };
 

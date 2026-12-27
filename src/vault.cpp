@@ -180,34 +180,66 @@ void Vault::refresh() {
     // Changed files are listed first, then read together, then parsed in order.
     struct Pending { QString path, name; qint64 modified, size; quint64 inode; bool isOrg; };
     QVector<Pending> pending;
-    bool changed = false;
     int seen = 0;
+    qsizetype known = 0;   // how many of the files it had are still there
     const quint32 pass = ++m_pass;
-    for (const QString &sub : {QString("people"), QString("orgs")}) {
-        DIR *dir = opendir(QFile::encodeName(m_folder + '/' + sub).constData());
-        if (!dir)
-            continue;
-        while (const dirent *d = readdir(dir)) {
-            const QString name = QFile::decodeName(d->d_name);
-            if (name.startsWith('.') || !name.endsWith(".md", Qt::CaseInsensitive))
-                continue;
-            struct stat st;
-            if (fstatat(dirfd(dir), d->d_name, &st, 0) != 0 || !S_ISREG(st.st_mode))
-                continue;
-            const qint64 modified = qint64(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
-            const QString path = sub + '/' + name;
-            ++seen;
-            auto cached = m_cache.find(path);
-            if (cached != m_cache.end() && cached->record.modified == modified && cached->record.size == st.st_size
-                && cached->record.inode == st.st_ino) {
-                cached->pass = pass;
-                continue;
-            }
-            changed = true;
-            pending << Pending{path, name, modified, st.st_size, st.st_ino, sub == "orgs"};
+    const auto nanoseconds = [](const timespec &t) { return qint64(t.tv_sec) * 1000000000 + t.tv_nsec; };
+    const auto look = [&](const QString &path, const struct stat &st) {
+        ++seen;
+        auto cached = m_cache.find(path);
+        if (cached != m_cache.end()) {
+            ++known;
+            cached->pass = pass;
+            if (cached->record.modified == nanoseconds(st.st_mtim) && cached->record.size == st.st_size && cached->record.inode == st.st_ino)
+                return;
         }
-        closedir(dir);
+        pending << Pending{path, path.section('/', 1), nanoseconds(st.st_mtim), st.st_size, st.st_ino, path.startsWith("orgs/")};
+    };
+    // On btrfs a file that another program is just replacing can be missing
+    // from the listing. Then the folder itself changed a moment ago or
+    // meanwhile, so it is listed again, for the names that weren't there.
+    for (const QString &sub : {QString("people"), QString("orgs")}) {
+        const qsizetype first = pending.size();
+        QSet<QString> already;   // of the files that weren't known; filled for a second listing only
+        for (int again = 0; again < 4; ++again) {
+            DIR *dir = opendir(QFile::encodeName(m_folder + '/' + sub).constData());
+            if (!dir)
+                break;
+            struct stat st;
+            timespec now;
+            const qint64 before = fstat(dirfd(dir), &st) == 0 ? nanoseconds(st.st_mtim) : 0;
+            clock_gettime(CLOCK_REALTIME, &now);
+            const bool lately = nanoseconds(now) - before < 100000000;
+            while (const dirent *d = readdir(dir)) {
+                const QString name = QFile::decodeName(d->d_name);
+                if (name.startsWith('.') || !name.endsWith(".md", Qt::CaseInsensitive))
+                    continue;
+                const QString path = sub + '/' + name;
+                if (again) {
+                    const auto cached = m_cache.constFind(path);
+                    if (already.contains(path) || (cached != m_cache.cend() && cached->pass == pass))
+                        continue;
+                }
+                if (fstatat(dirfd(dir), d->d_name, &st, 0) == 0 && S_ISREG(st.st_mode))
+                    look(path, st);
+            }
+            const bool meanwhile = fstat(dirfd(dir), &st) == 0 && nanoseconds(st.st_mtim) != before;
+            closedir(dir);
+            if (!meanwhile && (!lately || again))
+                break;
+            for (qsizetype i = already.isEmpty() ? first : pending.size() - 1; i < pending.size(); ++i)
+                already << pending[i].path;
+        }
     }
+    // One it had is gone only when it isn't there, whatever the listing says.
+    if (known < m_cache.size()) {
+        for (const QString &path : m_cache.keys()) {
+            struct stat st;
+            if (m_cache[path].pass != pass && stat(QFile::encodeName(m_folder + '/' + path).constData(), &st) == 0 && S_ISREG(st.st_mode))
+                look(path, st);
+        }
+    }
+    bool changed = !pending.isEmpty();
     QVector<QString> paths;
     for (const Pending &p : std::as_const(pending))
         paths << m_folder + '/' + p.path;

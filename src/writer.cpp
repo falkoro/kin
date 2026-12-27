@@ -180,8 +180,13 @@ FolderLock::~FolderLock() {
 
 bool FolderLock::take(int ms) {
     const QDeadlineTimer end(ms);
-    if (!m_file.tryLock(ms))
-        return false;
+    // A try at a time: left to itself, QLockFile sleeps twice as long after each
+    // one, and in a burst of writes it sleeps through every chance it has.
+    while (!m_file.tryLock(0)) {
+        if (end.hasExpired() || m_file.error() != QLockFile::LockFailedError)
+            return false;
+        QThread::msleep(10);
+    }
     QDir().mkpath(m_folder);
     m_open = ::open(QFile::encodeName(m_folder).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     while (m_open >= 0 && ::flock(m_open, LOCK_EX | LOCK_NB) != 0) {

@@ -53,9 +53,8 @@ public:
     Writer(const QString &folder, const QString &host, const QString &lockDirectory);
 
     // The lock, for as long as this lives; one inside another is the same one.
-    // A write holds it from before it reads anything (runCommand does that):
-    // without it, a file that is just being replaced can be missing from the
-    // folder, and a note about someone would go to a second person of that name.
+    // A write holds it from before it reads anything it decides from
+    // (runCommand does that): who someone is, what is waiting, what a file says.
     class Turn {
     public:
         explicit Turn(Writer &writer);

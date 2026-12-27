@@ -443,10 +443,14 @@ what.
 **One writer.** The server applies writes one at a time. In local mode a lock
 on the folder does the same for the processes on one computer, and so does a
 lock file in the cache folder, for an older Kin that knows only that one. A
-write takes the lock before it reads anything: on some disks (btrfs) a file
-that is just being replaced is missing from the folder for a moment, and what
-was decided from such a look would be wrong. `tests/stress_writers.py` starts
-many writes at once and counts what got lost.
+write takes the lock before it reads anything it decides from. It does read the
+folder once before that, only to have the files in memory: with thousands of
+them that takes a while, and under the lock it then reads just what changed. On
+some disks (btrfs) a file that is just being replaced can be missing from a
+listing, also when another program replaces it, so a folder that changed a
+moment ago is listed again, and a file Kin knew is gone only when it can't be
+opened by its name. `tests/stress_writers.py` starts many writes at once and
+counts what got lost.
 
 **HTTP.** The server is a small hand-written HTTP/1.1 parser that takes only
 what Kin needs: a body with exactly one `Content-Length` (no
