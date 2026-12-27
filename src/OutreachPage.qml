@@ -111,7 +111,9 @@ Item {
                                 whenWidth: 128
                                 name: modelData.name
                                 line: next ? next.text : ""
-                                tag: modelData.last_contact ? qsTr("Last: %1, %2").arg(modelData.last_contact.type).arg(Words.shortDate(modelData.last_contact.date, translator.language)) : ""
+                                readonly property string last: modelData.last_contact ? Words.shortDate(modelData.last_contact.date, translator.language) : ""
+                                // In a small window the follow-up needs the room.
+                                tag: last === "" || page.width < 1100 ? last : qsTr("Last: %1, %2").arg(modelData.last_contact.type).arg(last)
                                 onClicked: { page.picked = false; page.sel = list.from + index; }
                                 onOpened: page.open(modelData.id)
                             }

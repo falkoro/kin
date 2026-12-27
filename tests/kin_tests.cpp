@@ -1377,6 +1377,16 @@ private slots:
         QFile file(s.dir.path() + "/data/Kin/people/sanne-bakker.md");
         QVERIFY(file.open(QIODevice::ReadOnly));
         QVERIFY(file.readAll().contains("mail out: Your quote [via:: email <kin."));
+
+        // The server goes away before the next one starts: nothing is sent, and Kin says so.
+        s.backend->saveDraft(sanne, {}, {}, "Another", "Hi again");
+        QTRY_COMPARE(s.backend->drafts().size(), 1);
+        const QVariantMap draft = s.backend->drafts()[0].toMap();
+        s.server.terminate();
+        QVERIFY(s.server.waitForFinished(5000));
+        s.backend->sendDraft(draft);
+        QTRY_VERIFY2(s.backend->notice().startsWith("not sent: "), qPrintable(s.backend->notice()));
+        QCOMPARE(sentMails(s.dir.path() + "/mail").size(), 1);
     }
 
     void firstRunEmptyStates() {

@@ -747,10 +747,9 @@ void Backend::sendDraft(const QVariantMap &draft) {
         emit changed();
         return;
     }
+    m_notice = draft["quoted"].toMap()["subject"].toString() + ": " + tr("being sent");
     act([this, draft] { return sendMail(*m_dispatch, QJsonObject::fromVariantMap(draft)); }, [this](const CommandResult &r) {
-        if (!r.error.isEmpty())
-            return;
-        m_notice = r.json["reason"].toString();
+        m_notice = r.error.isEmpty() ? r.json["reason"].toString() : r.error;
         // Ctrl+Z after it says that a mail can't be unsent.
         if (r.code == 0 && !r.json["change"].toString().isEmpty())
             m_undo << r.json["change"].toString();
@@ -758,6 +757,7 @@ void Backend::sendDraft(const QVariantMap &draft) {
         if (r.json["changed"].toBool())
             QMetaObject::invokeMethod(this, [this, id = r.json["draft"].toString()] { emit draftChanged(id); }, Qt::QueuedConnection);
     });
+    emit changed();
 }
 
 void Backend::settleDraft(const QVariantMap &draft, bool sent) {
