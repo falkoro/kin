@@ -50,6 +50,8 @@ Kin/
   people/sanne-bakker.md
   orgs/acme.md
   drafts/d-7f3k.md              an e-mail that waits for you, one file each
+  signature.json                the signature under every mail: a layout, never HTML
+  signature/<hash>.png          its pictures, each named after its contents
   .kin/changes-<host>.jsonl     the journal, one file per machine that writes
   kin.toml                      shared settings: the kinds of people and their labels
 ```
@@ -203,9 +205,10 @@ see; Kin doesn't catch that.
 
 1. The window or `kin send` shows the draft and waits for you.
 2. `mail-started` marks the draft as being sent, under the write lock, with the
-   Message-ID it will have. It carries a hash of what you saw; when the draft
-   is different now, it is refused and shown again. Whoever comes second (another
-   window, a retry) finds the mark and is refused.
+   Message-ID it will have. It carries a hash of the draft you saw and one of the
+   signature, its pictures included; when either is different now, it is refused
+   and shown again. Whoever comes second (another window, a retry) finds the mark
+   and is refused.
 3. `src/mail.cpp` writes the message (RFC 5322: encoded headers, quoted-printable
    UTF-8, one `To` with the bare address, so Kin's name for someone never
    leaves) and gives it on stdin to the program under `[mail]`, started with an
@@ -231,6 +234,38 @@ by a script, is any other program.
 
 An unsure draft can't be sent, changed or dropped until you say what happened.
 Kin never decides that by itself, since a wrong guess sends a mail twice.
+
+**Two versions.** Every mail is `multipart/alternative`: the draft's plain text,
+and HTML that `mailHtml()` makes from that same text. It escapes everything, turns
+blank lines into paragraphs, and makes a link only of a web address that is
+written out, so its text is always where it goes. Nobody hands Kin HTML, and it
+has no scripts, no tracking and nothing that loads from elsewhere.
+
+**The signature** is one JSON object: `details` (a name, a phone number…) that Kin
+lays out, or `rows` of columns of text, link, image and divider blocks.
+[signature.md](signature.md) describes it for whoever builds an editor;
+`src/signature.schema.json` is its schema, which the MCP tool and the docs share.
+`Signature::check` is the one judge: every layout passes it, from an agent, from a
+file edited by hand, and again on the computer that sends. It refuses hidden
+characters, any address that isn't https, mailto or tel, and a link whose text
+names another address than its target. `readPicture` takes PNG, JPEG and GIF apart
+and keeps only the picture. A signature that can't be used stops the mail; Kin
+never leaves it out in silence.
+
+Agents may change it, since a mail still leaves only after you looked. So each
+change is one in the journal, with its author; the send dialog and `kin send` say
+who made the last one; undo puts it back. A picture's file is named after its
+contents and never changes, so an undo finds the one it had. Files that no longer
+show are pruned above 20, and an undo that needs one of those says it can't.
+
+**The preview is the mail.** The window, `kin preview`, `preview-signature` and the
+card all show what `mailHtml()` returns, the function `message()` sends. One thing
+differs: where a picture comes from (`cid:` in the mail, `data:` on a screen). A
+test compares them. The window draws the HTML with Qt's rich text, which knows a
+part of HTML, so the layout stays within that part: tables, padding, inline
+styles. What it can't do is written down in [signature.md](signature.md): a dark
+version, and round corners, which the window cuts into the picture itself. It
+decodes each picture before it shows or sends it, and refuses one it can't read.
 
 **Undo.** A sent mail can't be unsent, so its change can't be undone, and undoing
 the draft's own change doesn't bring it back. **Merge** moves drafts along and
@@ -307,9 +342,10 @@ The CLI is the API. Every command takes `--json`. The rule for exit codes:
 
 | Read | Write | Upkeep |
 |---|---|---|
-| `today`, `due`, `quiet`, `who`, `show`, `search`, `people`, `changes`, `outreach`, `outbox` | `record`, `log`, `follow-up`, `fact`, `done`, `snooze`, `not-now`, `drop-rhythm`, `clear-deck`, `new`, `choose`, `seen`, `import`, `add-new`, `set-outreach`, `draft`, `change-draft`, `drop-draft` | `undo`, `merge`, `forget`, `lint` |
+| `today`, `due`, `quiet`, `who`, `show`, `search`, `people`, `changes`, `outreach`, `outbox`, `signature`, `preview-signature` | `record`, `log`, `follow-up`, `fact`, `done`, `snooze`, `not-now`, `drop-rhythm`, `clear-deck`, `new`, `choose`, `seen`, `import`, `add-new`, `set-outreach`, `draft`, `change-draft`, `drop-draft`, `set-signature`, `add-signature-image`, `remove-signature-image`, `reset-signature` | `undo`, `merge`, `forget`, `lint` |
 
-`kin --help` lists them with their arguments. `kin send` is the one that isn't in
+`kin --help` lists them with their arguments; the signature's are under `kin
+signature` there. `kin send` is the one that isn't in
 the table: it asks you, in a terminal, so nothing else can call it.
 
 ## The server
@@ -388,16 +424,25 @@ Kin is ever offered on a public hostname.
 for a local folder.
 
 - **Read:** `find_person`, `get_person`, `list_due`, `list_going_quiet`,
-  `search`, `list_outreach`, `list_drafts`.
+  `search`, `list_outreach`, `list_drafts`, `get_signature`, `preview_signature`.
 - **Write:** `record`, `add_followup`, `complete_followup`, `set_fact`,
-  `create_person`, `set_outreach`, `write_draft`, `change_draft`, `drop_draft`.
-  Nothing sends, and the instructions tell agents that only you do.
+  `create_person`, `set_outreach`, `write_draft`, `change_draft`, `drop_draft`,
+  `set_signature`, `add_signature_image`, `remove_signature_image`,
+  `reset_signature`. Nothing sends, and the instructions tell agents that only you do.
 - **Upkeep:** `undo`, `merge` and `forget` only appear with `--scope upkeep`
   (or `/mcp?scope=upkeep`).
 
 The server's instructions tell agents to resolve before writing, write only
 what a source states, name the source and prefer `record`. Free text in
 results is marked as quoted data, since Kin holds text other people wrote.
+
+**The card.** Over HTTP, a client that announces MCP Apps
+(`io.modelcontextprotocol/ui`) also gets one `ui://` resource, `src/mailcard.html`,
+on `write_draft`, `change_draft`, `preview_signature` and a tool of its own,
+`show_draft`. It shows a mail and has no button and no tool, since a click there
+and a call by the agent look the same to Kin. Its data goes in `_meta`, not in
+what the model reads. Other clients, and `kin mcp`, see no trace of it. See
+[signature.md](signature.md#the-card).
 
 The upkeep scope is a guard rail against an agent doing something sweeping by
 mistake, not authorization: any valid token can ask for it. Per-token scopes
@@ -509,16 +554,17 @@ its slashes stay put.
 
 - `core_tests`: front matter, person files, dates, the index, the writer and
   `record`, undo, merge, forget, lint, the private store, settings, the short
-  form, agent jobs, outreach, drafts and the message itself, backups and
-  reading vCards.
+  form, agent jobs, outreach, drafts, the signature and the message itself,
+  backups and reading vCards.
 - `test_cli.py`: the binary as an agent drives it, including `kin tell` with a
   fake agent (`tests/fake_agent.py`), `kin skill install` in a temporary
   home, and `tools/measure_agent.py` with the fake agent. `kin send` runs in a
   pseudo-terminal with `tests/fake_sendmail.py`, which only writes down what it
-  is given; no test sends a mail.
-- `test_mcp.py`: MCP over stdio.
-- `test_server.py`: `kin serve` over HTTP, tokens, MCP over HTTP, the HTTP
-  parser's refusals, forget and backups.
+  is given; no test sends a mail. What it got is read back with Python's `email`.
+- `test_mcp.py`: MCP over stdio, and that the signature's schema, its guide's
+  examples and Kin agree.
+- `test_server.py`: `kin serve` over HTTP, tokens, MCP over HTTP and its card, the
+  HTTP parser's refusals, forget and backups.
 - `kin_tests`: the window, driven by keys on the board fixture, locally and
   through a throwaway server, failing on any QML warning; and the catalogs.
 
