@@ -13,8 +13,12 @@
 #include <QJsonDocument>
 #include <QThread>
 #include <cstdio>
+#include <termios.h>
+#include <unistd.h>
 
 #include "dispatch.h"
+#include "mail.h"
+#include "outbound.h"
 #include "privatestore.h"
 
 namespace {
@@ -57,6 +61,15 @@ const char *usage =
     "  kin forget <person> --yes\n"
     "  kin lint [--fix]\n"
     "\n"
+    "Outreach and e-mail:\n"
+    "  kin outreach [--status S]           who is to contact, contacted, replied or not interested\n"
+    "  kin set-outreach <person> <status|none>\n"
+    "  kin draft <person> --subject S [--to ADDRESS] <text|->\n"
+    "  kin outbox [draft]                  the drafts waiting, or one in full\n"
+    "  kin change-draft <draft> [--to ADDRESS] [--subject S] [--text TEXT|-]\n"
+    "  kin drop-draft <draft>\n"
+    "  kin send <draft>                    send one; only you, in a terminal, after reading it\n"
+    "\n"
     "Free text:\n"
     "  kin tell <sentence|-> [--about P]   the short form at once, anything else to the agent\n"
     "  kin jobs [run]                      the agent's jobs, or run the queued ones\n"
@@ -85,7 +98,8 @@ const QHash<QString, QStringList> &positionals() {
         {"done", {"person", "line..."}}, {"snooze", {"person", "line..."}}, {"not-now", {"person..."}},
         {"drop-rhythm", {"person..."}}, {"clear-deck", {}}, {"new", {"name..."}}, {"choose", {"pending", "choice"}},
         {"add-new", {}}, {"seen", {}}, {"undo", {"change?"}}, {"changes", {}}, {"merge", {"keep", "gone"}}, {"forget", {"person..."}},
-        {"lint", {}},
+        {"lint", {}}, {"outreach", {}}, {"set-outreach", {"person", "status..."}}, {"outbox", {"draft?"}},
+        {"draft", {"person", "text..."}}, {"change-draft", {"draft"}}, {"drop-draft", {"draft"}},
     };
     return p;
 }
@@ -185,6 +199,8 @@ std::optional<QJsonObject> parseArgs(const QString &command, const QStringList &
         *error = "kin " + command + " doesn't take \"" + rest[names.size()] + "\"; see kin --help";
         return std::nullopt;
     }
+    if ((command == "draft" || command == "change-draft") && o["text"].toString() == "-")
+        o["text"] = readStdin();
     if (command == "record") {
         const QString text = o["payload"].toString() == "-" ? readStdin() : o["payload"].toString();
         QJsonParseError parseError;
@@ -221,6 +237,29 @@ QString quietLine(const QJsonObject &q) {
 QString changeLine(const QJsonObject &c) {
     return c["at"].toString().left(16).replace('T', ' ') + "  " + c["actor"].toString() + "  " + c["status"].toString() + "  "
            + c["echo"].toString(c["op"].toString()) + (c["undone"].toBool() ? " (undone)" : "") + "  " + c["id"].toString() + "\n";
+}
+
+QString by(const QJsonObject &d) {
+    const QString changed = d["changed_by"].toString();
+    return "by " + d["by"].toString() + (changed.isEmpty() ? QString() : ", changed by " + changed);
+}
+
+QString draftLine(const QJsonObject &d) {
+    const QString state = d["state"].toString(), problem = d["problem"].toString();
+    return d["id"].toString() + "  to " + d["person"].toObject()["name"].toString() + " <" + d["to"].toString() + ">: "
+           + d["quoted"].toObject()["subject"].toString() + "  (" + by(d) + ")" + (state == "sending" ? "  being sent" : state == "unsure" ? "  not sure it was sent: kin send " + d["id"].toString() : "")
+           + (problem.isEmpty() ? QString() : "  can't be sent: " + problem) + "\n";
+}
+
+// The whole mail. Each line of its text is marked, so nothing in it can pass
+// for something Kin says.
+QString draftText(const QJsonObject &d, const QString &from) {
+    const QJsonObject quoted = d["quoted"].toObject();
+    QString s = (from.isEmpty() ? QString() : "From:    " + from + "\n") + "To:      " + d["to"].toString() + " (" + d["person"].toObject()["name"].toString()
+                + ")\nSubject: " + quoted["subject"].toString() + "\nWritten " + by(d) + "\n\n";
+    for (const QString &line : quoted["text"].toString().split('\n'))
+        s += "  | " + line + "\n";
+    return s;
 }
 
 // What a person reads without --json.
@@ -293,6 +332,29 @@ QString text(const QString &command, const QJsonObject &j) {
         }
         return s.isEmpty() ? "No one in Kin yet.\n" : s;
     }
+    if (command == "outreach") {
+        for (const QJsonValue &v : j["outreach"].toArray()) {
+            const QJsonArray people = v["people"].toArray();
+            const QString status = v["status"].toString();
+            if (!people.isEmpty())
+                s += status.left(1).toUpper() + status.mid(1) + "\n";
+            for (const QJsonValue &p : people) {
+                const QJsonObject last = p["last_contact"].toObject(), next = p["next"].toObject();
+                s += "  " + personLine(p.toObject()) + (last.isEmpty() ? "; no contact yet" : "; last " + last["type"].toString() + " " + last["date"].toString())
+                     + (next.isEmpty() ? QString() : "; next " + next["due"].toString() + ": " + next["text"].toString()) + "\n";
+            }
+        }
+        return s.isEmpty() ? "No one is in outreach. Add someone with: kin set-outreach <person> to contact\n" : s;
+    }
+    if (command == "outbox") {
+        for (const QJsonValue &v : j["drafts"].toArray())
+            s += draftLine(v.toObject());
+        for (const QJsonValue &v : j["problems"].toArray())
+            s += v["file"].toString() + ": " + v["message"].toString() + "\n";
+        return s.isEmpty() ? "Nothing waits in the outbox.\n" : s;
+    }
+    if (command == "draft" && j["status"].toString() == "applied")
+        return j["echo"].toString() + "\nIt waits in the outbox. Send it with: kin send " + j["draft"].toString() + "\n";
     if (command == "changes") {
         for (const QJsonValue &v : j["changes"].toArray())
             s += changeLine(v.toObject());
@@ -345,6 +407,67 @@ int privateCommand(Dispatch &dispatch, const QStringList &args) {
 
 QString printed(const QJsonObject &j, bool json, const QString &text) {
     return json ? clean(QString::fromUtf8(QJsonDocument(j).toJson(QJsonDocument::Indented)), true) : text;
+}
+
+// One line typed at the terminal. What was typed before the question showed
+// doesn't count as an answer to it.
+QString ask(const QString &question) {
+    tcflush(STDIN_FILENO, TCIFLUSH);
+    out(question);
+    fflush(stdout);
+    char line[200];
+    return fgets(line, sizeof line, stdin) ? QString::fromUtf8(line).trimmed().toLower() : QString();
+}
+
+// kin send <draft>: the one command that sends. It wants a person at a real
+// terminal, shows the mail as it will go, and asks. There is no flag for yes.
+int sendCommand(Dispatch &dispatch, const QStringList &args) {
+    if (args.size() != 1 || args[0].startsWith('-'))
+        return fail("kin send takes one draft's id and nothing else; it always asks before it sends");
+    if (!isOwner(dispatch.actor().client))
+        return fail(onlyTheOwner(dispatch.actor().client));
+    if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
+        return fail("kin send works only in a terminal, where you read the mail and confirm it yourself; nothing was sent");
+    while (true) {
+        const CommandResult r = dispatch.call("outbox", {{"draft", args[0]}});
+        if (!r.error.isEmpty())
+            return fail(r.error);
+        const QJsonObject draft = r.json["drafts"].toArray()[0].toObject();
+        const QString state = draft["state"].toString();
+        if (state == "sending")
+            return fail("that mail is being sent, since " + draft["started"].toString().mid(11, 5)
+                        + "; if nothing is heard of it in 5 minutes, Kin asks you what came of it");
+        if (state == "unsure") {
+            out(draftText(draft, {}) + "\nKin started sending this at " + draft["started"].toString().left(16).replace('T', ' ')
+                + " and doesn't know whether it went.\nLook for it in your Sent folder. Its Message-ID is " + draft["message_id"].toString() + "\n\n");
+            const QString answer = ask("Type sent if it went, not sent if it didn't, or anything else to leave it: ");
+            if (answer != "sent" && answer != "not sent") {
+                out("Left as it is.\n");
+                return 1;
+            }
+            const CommandResult settled = settleMail(dispatch, draft, answer == "sent");
+            if (!settled.error.isEmpty())
+                return fail(settled.error);
+            out(settled.code == 0 ? settled.json["echo"].toString() + "\n" : settled.json["reason"].toString() + "\n");
+            return settled.code;
+        }
+        if (const QString problem = draft["problem"].toString(); !problem.isEmpty())
+            return fail("this can't be sent: " + problem);
+        if (const QString off = mailOff(dispatch.settings()); !off.isEmpty())
+            return fail(off);
+        out(draftText(draft, dispatch.settings().mailFrom.trimmed()) + "\n");
+        if (ask("A sent mail can't be unsent. Type send to send it, or anything else to leave it: ") != "send") {
+            out("Nothing was sent. The draft is still in the outbox.\n");
+            return 1;
+        }
+        const CommandResult sent = sendMail(dispatch, draft);
+        if (!sent.error.isEmpty())
+            return fail(sent.error);
+        out(sent.json["reason"].toString() + "\n");
+        if (!sent.json["changed"].toBool())
+            return sent.code;
+        out("Here it is as it is now.\n\n");
+    }
 }
 
 QString jobLine(const Job &j) {
@@ -493,7 +616,7 @@ bool wantsWindow(const QStringList &args) {
 }
 
 bool isCommand(const QStringList &args) {
-    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "tell", "import", "jobs", "skill", "mcp", "serve", "token", "health", "backup"}.contains(args.first()));
+    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "send", "tell", "import", "jobs", "skill", "mcp", "serve", "token", "health", "backup"}.contains(args.first()));
 }
 
 int runCli(const QStringList &args) {
@@ -527,6 +650,8 @@ int runCli(const QStringList &args) {
     Dispatch dispatch = Dispatch::fromEnvironment();
     if (command == "private")
         return privateCommand(dispatch, args.mid(1));
+    if (command == "send")
+        return sendCommand(dispatch, args.mid(1));
     if (command == "tell")
         return tellCommand(dispatch, args.mid(1));
     if (command == "jobs")
@@ -556,6 +681,11 @@ int runCli(const QStringList &args) {
             store.remove(forgot);
         else if (command == "forget" && QFile::exists(store.path(forgot)))
             fail("your private notes on them stay on this computer, in " + store.path(forgot) + "; delete that file to drop them too");
+    }
+    if (command == "outbox" && !json && parsed->contains("draft")) {
+        const QJsonObject draft = r.json["drafts"].toArray()[0].toObject();
+        out(draftLine(draft) + "\n" + draftText(draft, {}));
+        return 0;
     }
     out(printed(r.json, json, text(command, r.json)));
     return r.code;

@@ -223,10 +223,13 @@ Item {
                         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: theme.rule }
                         Label {
                             Layout.fillWidth: true
+                            textFormat: Text.PlainText
                             text: modelData[1] !== "" ? modelData[1] : qsTr("(nothing: the line is new)")
                             color: modelData[1] !== "" ? theme.text : theme.secondary
                             font.family: "monospace"
                             font.pixelSize: theme.textSize + 1
+                            maximumLineCount: 11   // a draft can be long; its file has all of it
+                            elide: Text.ElideRight
                             wrapMode: Text.WrapAnywhere
                         }
                     }
@@ -248,6 +251,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.topMargin: 8
                     visible: text !== ""
+                    textFormat: Text.PlainText
                     text: page.item ? page.callPart(page.item) : ""
                     color: theme.text
                     font.family: "monospace"

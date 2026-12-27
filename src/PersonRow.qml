@@ -58,6 +58,7 @@ Rectangle {
         }
         Label {
             Layout.preferredWidth: 176
+            textFormat: Text.PlainText
             text: row.name
             horizontalAlignment: Text.AlignLeft
             color: theme.bright

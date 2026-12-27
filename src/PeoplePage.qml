@@ -231,6 +231,7 @@ Item {
                     spacing: 0
                     Label {
                         Layout.preferredWidth: 210
+                        textFormat: Text.PlainText
                         text: row.p ? row.p.name : ""
                         font.bold: true
                         color: theme.bright
@@ -252,6 +253,7 @@ Item {
                     }
                     Label {
                         Layout.preferredWidth: 176
+                        textFormat: Text.PlainText
                         text: row.p && row.p.org ? row.p.org.name : ""
                         color: theme.text
                         font.pixelSize: theme.textSize + 2

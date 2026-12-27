@@ -1,6 +1,8 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QHostAddress>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -12,6 +14,8 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -175,6 +179,20 @@ bool copyTree(const QString &from, const QString &to) {
     return true;
 }
 
+// [mail] set to a mail program that only writes down what it gets, in `folder`.
+void fakeMail(ClientSettings &settings, const QString &folder) {
+    QDir().mkpath(folder);
+    settings.mailFrom = "Robin Example <robin@me.example>";
+    settings.mailCommand = "python3 \"" KIN_FIXTURES "/../fake_sendmail.py\" \"" + folder + '"';
+}
+
+QList<QJsonObject> sentMails(const QString &folder) {
+    QList<QJsonObject> mails;
+    for (const QFileInfo &info : QDir(folder).entryInfoList({"*.json"}, QDir::Files, QDir::Name))
+        mails << readCatalog(info.filePath());
+    return mails;
+}
+
 // The board fixture in a temp folder, with its private file, and a window
 // backend on it in local mode.
 struct Board {
@@ -182,13 +200,15 @@ struct Board {
     QString folder = dir.path() + "/Kin", state = dir.path() + "/state", privateDir = dir.path() + "/private";
     std::unique_ptr<Backend> backend;
     QElapsedTimer made;   // since the backend was made, for the first-frame time
-    explicit Board(bool fixture = true) {
+    ClientSettings settings;
+    explicit Board(bool fixture = true, bool mail = false) {
         if (fixture) {
             copyTree(KIN_FIXTURES "/board", folder);
             copyTree(KIN_FIXTURES "/board-private", privateDir);
         }
-        ClientSettings settings;
         settings.agent = dir.path() + "/no-agent";
+        if (mail)
+            fakeMail(settings, dir.path() + "/mail");
         made.start();
         backend = std::make_unique<Backend>(Dispatch(settings, {}, folder, dir.path() + "/locks"), state, privateDir,
                                             QDate(2026, 12, 14), KIN_BINARY);
@@ -210,6 +230,15 @@ struct Board {
                 return p.toMap()["id"].toString();
         return {};
     }
+    QList<QJsonObject> mails() const { return sentMails(dir.path() + "/mail"); }
+    // A draft in the outbox, written from the window: its id.
+    QString draftTo(const QString &name, const QString &subject, const QString &text) {
+        if (!QTest::qWaitFor([&] { return !id(name).isEmpty(); }, 5000))
+            return {};
+        backend->saveDraft(id(name), {}, {}, subject, text);
+        (void)QTest::qWaitFor([&] { return !backend->drafts().isEmpty(); }, 5000);
+        return backend->drafts().value(0).toMap()["id"].toString();
+    }
     QString file(const QString &name) const {
         QFile f(folder + "/" + name);
         return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
@@ -225,7 +254,7 @@ struct Served {
     QString url;
     std::unique_ptr<Backend> backend;
     QElapsedTimer made;
-    bool start(const QString &edit = {}) {
+    bool start(const QString &edit = {}, bool mail = false) {
         const QString data = dir.path() + "/data";
         if (!copyTree(KIN_FIXTURES "/board", data + "/Kin"))
             return false;
@@ -256,6 +285,8 @@ struct Served {
         settings.server = url;
         settings.edit = edit;
         settings.agent = dir.path() + "/no-agent";
+        if (mail)
+            fakeMail(settings, dir.path() + "/mail");
         made.start();
         backend = std::make_unique<Backend>(Dispatch(settings, token, {}, dir.path() + "/locks"), dir.path() + "/state",
                                             dir.path() + "/private", QDate(2026, 12, 14), KIN_BINARY);
@@ -324,7 +355,7 @@ struct Open {
     Theme theme{dir.path()};
     Board board;
     std::unique_ptr<Window> w;
-    explicit Open(bool fixture = true) : board(fixture) { QCoreApplication::installTranslator(&translator); }
+    explicit Open(bool fixture = true, bool mail = false) : board(fixture, mail) { QCoreApplication::installTranslator(&translator); }
     ~Open() { QCoreApplication::removeTranslator(&translator); }
     bool start() {
         if (!QTest::qWaitFor([this] { return board.backend->loaded(); }, 10000))
@@ -367,6 +398,9 @@ private slots:
         QQuickStyle::setStyle("Material");
         qputenv("KIN_TODAY", "2026-12-14");
         qputenv("TZ", "Europe/Amsterdam");
+        // Also when an agent runs the tests: the window is its owner's, unless a test says otherwise.
+        qunsetenv("CLAUDECODE");
+        qunsetenv("KIN_ACTOR");
     }
 
     void themeReadable() {
@@ -928,7 +962,7 @@ private slots:
         QTRY_VERIFY(o.w->find("call")->property("text").toString().contains("Wants"));
         o.key('u');
         QTRY_VERIFY(o.board.file("people/sanne-bakker.md").contains("- Wants: about 25 seats"));
-        QVERIFY(!o.board.file("people/sanne-bakker.md").contains("quote for 40 seats ("));
+        QTRY_VERIFY(!o.board.file("people/sanne-bakker.md").contains("quote for 40 seats ("));
         QVERIFY(o.board.file("people/sanne-bakker.md").contains("Send quote for 40 seats"));
     }
 
@@ -1113,6 +1147,314 @@ private slots:
         QVERIFY(QFile::exists(o.board.folder + "/people/mehmet-yilmaz.md"));
         QVERIFY(QFile::exists(o.board.folder + "/people/ingrid-holm.md"));
         QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    void outreachFromTheKeyboard() {
+        Open o;
+        QVERIFY(o.start());
+        o.key('b');
+        QTRY_COMPARE(o.page(), 4);
+        QTRY_VERIFY(o.w->find("outreachEmpty")->isVisible() && o.w->find("outboxEmpty")->isVisible());
+        QVERIFY(o.openPerson("Sanne Bakker"));
+        auto *stand = o.root()->findChild<QObject *>("stand");
+        o.key('g');
+        QTRY_VERIFY(stand->property("opened").toBool());
+        o.key('1');
+        QTRY_VERIFY(o.board.file("people/sanne-bakker.md").contains("\noutreach: to contact\n"));
+        QTRY_VERIFY(!stand->property("visible").toBool());
+        o.key('b');
+        QTRY_COMPARE(o.page(), 4);
+        QTRY_VERIFY(o.w->find("outreach0") && o.w->find("outreach0")->property("name").toString() == "Sanne Bakker");
+        QVERIFY(o.w->find("outreach0")->property("line").toString().contains("Share the pilot timeline"));
+        QVERIFY(o.w->find("outreach0")->property("tag").toString().contains("coffee"));
+        o.key('g');
+        QTRY_VERIFY(stand->property("opened").toBool());
+        o.key('4');
+        QTRY_VERIFY(o.board.file("people/sanne-bakker.md").contains("\noutreach: not interested\n"));
+        QTRY_VERIFY(!stand->property("visible").toBool());
+        o.key(Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY(o.board.file("people/sanne-bakker.md").contains("\noutreach: to contact\n"));
+        o.key(Qt::Key_Return);
+        QTRY_COMPARE(o.page(), 3);
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    void writeReadAndSend() {
+        Open o(true, true);
+        QVERIFY(o.start());
+        QVERIFY(o.openPerson("Sanne Bakker"));
+        auto *composer = o.root()->findChild<QObject *>("composer"), *send = o.root()->findChild<QObject *>("send");
+        o.key('w');
+        QTRY_VERIFY(composer->property("opened").toBool());
+        o.type("Your quote");
+        // Esc loses nothing that was typed.
+        o.key(Qt::Key_Escape);
+        QTRY_VERIFY(!composer->property("visible").toBool());
+        o.key('w');
+        QTRY_VERIFY(composer->property("opened").toBool());
+        o.type("Hi Sanne, here it is. w g b q");
+        o.key(Qt::Key_Return);
+        o.type("Bye");
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(o.board.backend->drafts().size(), 1);
+        QTRY_VERIFY(!composer->property("visible").toBool());
+        const QVariantMap draft = o.board.backend->drafts()[0].toMap();
+        QCOMPARE(draft["quoted"].toMap()["subject"].toString(), QString("Your quote"));
+        QCOMPARE(draft["quoted"].toMap()["text"].toString(), QString("Hi Sanne, here it is. w g b q\nBye"));
+        QCOMPARE(o.page(), 3);
+        QCOMPARE(o.board.mails().size(), 0);
+
+        o.key('b');
+        QTRY_VERIFY(o.w->find("draft0"));
+        QTRY_VERIFY(o.w->find("draftBy0")->property("text").toString().contains("you"));
+        o.key(Qt::Key_Right);
+        o.key('S', Qt::ShiftModifier);
+        QTRY_VERIFY(send->property("opened").toBool());
+        QCOMPARE(send->property("blocked").toString(), QString());
+        QCOMPARE(item(send->property("contentItem").value<QQuickItem *>(), "sendText")->property("text").toString(),
+                 draft["quoted"].toMap()["text"].toString());
+        // A key held down from before doesn't send, and neither does Enter alone.
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTRY_VERIFY(send->property("armed").toBool());
+        o.key(Qt::Key_Return);
+        o.key(Qt::Key_Space);
+        QTest::qWait(300);
+        QVERIFY(send->property("opened").toBool());
+        QCOMPARE(o.board.mails().size(), 0);
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(o.board.backend->drafts().size(), 0);
+        QCOMPARE(o.board.mails().size(), 1);
+        const QJsonObject mail = o.board.mails()[0];
+        QCOMPARE(mail["args"].toArray(), (QJsonArray{"-i", draft["to"].toString()}));
+        QVERIFY(mail["message"].toString().contains("\nSubject: Your quote\n"));
+        QVERIFY(o.board.file("people/sanne-bakker.md").contains("mail out: Your quote [via:: email <kin."));
+        // It can't be unsent, and Kin says so.
+        QTRY_VERIFY(!send->property("visible").toBool());
+        o.key(Qt::Key_Z, Qt::ControlModifier);
+        QTRY_VERIFY2(o.board.backend->notice().contains("can't be unsent"), qPrintable(o.board.backend->notice()));
+        o.key('c');
+        QTRY_COMPARE(o.page(), 2);
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    void changedDraftIsShownAgain() {
+        Open o(true, true);
+        QVERIFY(o.start());
+        const QString id = o.board.draftTo("Sanne Bakker", "Your quote", "First");
+        QVERIFY(!id.isEmpty());
+        o.key('b');
+        QTRY_VERIFY(o.w->find("draft0"));
+        auto *send = o.root()->findChild<QObject *>("send");
+        o.key(Qt::Key_Right);
+        o.key('S', Qt::ShiftModifier);
+        QTRY_VERIFY(send->property("armed").toBool());
+        // Someone else changes it while you read.
+        Dispatch other({}, {}, o.board.folder, o.board.dir.path() + "/locks");
+        QCOMPARE(other.call("change-draft", {{"draft", id}, {"text", "Second"}}).json["status"].toString(), QString("applied"));
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTRY_VERIFY(send->property("changed").toBool() && send->property("opened").toBool());
+        QCOMPARE(send->property("draft").toMap()["quoted"].toMap()["text"].toString(), QString("Second"));
+        QCOMPARE(o.board.mails().size(), 0);
+        QTRY_VERIFY(send->property("armed").toBool());
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(o.board.mails().size(), 1);
+        QVERIFY(o.board.mails()[0]["message"].toString().endsWith("\n\nSecond\n"));
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    void aDraftAnAgentChangedOpensAsItIsNow() {
+        Open o(true, true);
+        QVERIFY(o.start());
+        const QString id = o.board.draftTo("Sanne Bakker", "Your quote", "First");
+        auto *composer = o.root()->findChild<QObject *>("composer");
+        auto *text = o.root()->findChild<QObject *>("draftText");
+        o.key('b');
+        QTRY_VERIFY(o.w->find("draft0"));
+        o.key(Qt::Key_Right);
+        o.key(Qt::Key_Return);
+        QTRY_VERIFY(composer->property("opened").toBool());
+        QCOMPARE(text->property("text").toString(), QString("First"));
+        o.key(Qt::Key_Escape);
+        QTRY_VERIFY(!composer->property("visible").toBool());
+        Dispatch other({}, {}, o.board.folder, o.board.dir.path() + "/locks");
+        QCOMPARE(other.call("change-draft", {{"draft", id}, {"text", "Second"}}).json["status"].toString(), QString("applied"));
+        o.board.backend->refresh();
+        QTRY_COMPARE(o.board.backend->drafts()[0].toMap()["quoted"].toMap()["text"].toString(), QString("Second"));
+        o.key(Qt::Key_Return);
+        QTRY_VERIFY(composer->property("opened").toBool());
+        QCOMPARE(text->property("text").toString(), QString("Second"));
+        // What you typed yourself still survives Esc.
+        o.type("!");
+        const QString typed = text->property("text").toString();
+        QVERIFY(typed != "Second");
+        o.key(Qt::Key_Escape);
+        QTRY_VERIFY(!composer->property("visible").toBool());
+        o.key(Qt::Key_Return);
+        QTRY_VERIFY(composer->property("opened").toBool());
+        QCOMPARE(text->property("text").toString(), typed);
+    }
+
+    // A name is text: HTML in one is shown, and never fetches a picture.
+    void namesFetchNothing() {
+        QTcpServer web;
+        QVERIFY(web.listen(QHostAddress::LocalHost));
+        int fetched = 0;
+        connect(&web, &QTcpServer::newConnection, [&] { ++fetched; web.nextPendingConnection()->close(); });
+        Open o;
+        QVERIFY(o.start());
+        const QString name = QString("<img src='http://127.0.0.1:%1/a.png'>").arg(web.serverPort());
+        Dispatch other({}, {}, o.board.folder, o.board.dir.path() + "/locks");
+        QCOMPARE(other.call("new", {{"name", name}, {"emails", QJsonArray{"h@x.example"}}, {"yes", true}}).json["status"].toString(), QString("applied"));
+        QCOMPARE(other.call("draft", {{"person", "h@x.example"}, {"subject", "s"}, {"text", "t"}}).json["status"].toString(), QString("applied"));
+        QCOMPARE(other.call("set-outreach", {{"person", "h@x.example"}, {"status", "not interested"}}).json["status"].toString(), QString("applied"));
+        o.board.backend->refresh();
+        QTRY_VERIFY(o.board.backend->drafts().value(0).toMap()["problem"].toString().contains(name));
+        for (const char page : {'t', 'b', 'c', 'p'}) {
+            o.key(page);
+            QTest::qWait(400);
+        }
+        o.board.backend->openPerson(o.board.id(name));
+        QTest::qWait(400);
+        QCOMPARE(fetched, 0);
+    }
+
+    void unsureAsksYou() {
+        Open o(true, true);
+        QVERIFY(o.start());
+        QVERIFY(!o.board.draftTo("Sanne Bakker", "Your quote", "Hi").isEmpty());
+        QVERIFY(write(o.board.dir.path() + "/mail/mode", "killed"));
+        o.key('b');
+        QTRY_VERIFY(o.w->find("draft0"));
+        auto *send = o.root()->findChild<QObject *>("send");
+        const auto state = [&] { return o.board.backend->drafts().value(0).toMap()["state"].toString(); };
+        const auto read = [&] {
+            if (!QTest::qWaitFor([&] { return !send->property("visible").toBool(); }, 5000))
+                return false;
+            o.key(Qt::Key_Right);
+            o.key('S', Qt::ShiftModifier);
+            return QTest::qWaitFor([&] { return send->property("armed").toBool(); }, 5000);
+        };
+        QVERIFY(read());
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(state(), QString("unsure"));
+        QVERIFY2(o.board.backend->notice().contains("isn't sure"), qPrintable(o.board.backend->notice()));
+        // The send key does nothing now; only what you found in Sent counts.
+        QVERIFY(read());
+        QVERIFY(send->property("unsure").toBool());
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTest::qWait(300);
+        QVERIFY(send->property("opened").toBool());
+        QCOMPARE(o.board.mails().size(), 1);
+        o.key('2');
+        QTRY_COMPARE(state(), QString("draft"));
+        QTRY_VERIFY(!send->property("visible").toBool());
+        QVERIFY(read());
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(state(), QString("unsure"));
+        QVERIFY(read());
+        o.key('1');
+        QTRY_COMPARE(o.board.backend->drafts().size(), 0);
+        QCOMPARE(o.board.mails().size(), 2);
+        QCOMPARE(o.board.file("people/sanne-bakker.md").count("mail out: Your quote"), 1);
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    void twoWindowsSendOnce() {
+        Board board(true, true);
+        Backend second(Dispatch(board.settings, {}, board.folder, board.dir.path() + "/locks"), board.state, board.privateDir, QDate(2026, 12, 14), KIN_BINARY);
+        QVERIFY(!board.draftTo("Sanne Bakker", "Your quote", "Hi").isEmpty());
+        QTRY_VERIFY(second.loaded());
+        second.refresh();
+        QTRY_COMPARE(second.drafts().size(), 1);
+        QVERIFY(write(board.dir.path() + "/mail/mode", "wait"));
+        const QVariantMap draft = board.backend->drafts()[0].toMap();
+        board.backend->sendDraft(draft);
+        second.sendDraft(draft);
+        board.backend->sendDraft(draft);
+        QTRY_COMPARE(board.mails().size(), 1);
+        QTRY_VERIFY(second.notice().contains("Not sent") || board.backend->notice().contains("Not sent"));
+        QVERIFY(write(board.dir.path() + "/mail/go", ""));
+        QTRY_VERIFY(board.file("people/sanne-bakker.md").contains("mail out: Your quote"));
+        QTest::qWait(500);
+        QCOMPARE(board.mails().size(), 1);
+        QCOMPARE(board.file("people/sanne-bakker.md").count("mail out: Your quote"), 1);
+    }
+
+    void whoAndWhenTheWindowWontSend() {
+        const auto tries = [](Board &board) {
+            board.backend->sendDraft(board.backend->drafts()[0].toMap());
+            board.backend->settleDraft(board.backend->drafts()[0].toMap(), true);
+            QTest::qWait(400);
+            return board.mails().size();
+        };
+        // No [mail]: off, and it says how to turn it on.
+        {
+            Board board;
+            QVERIFY(!board.draftTo("Sanne Bakker", "Hello", "Hi").isEmpty());
+            QVERIFY(board.backend->cantSend().contains("[mail]"));
+            QCOMPARE(tries(board), 0);
+        }
+        // Opened by an agent's shell.
+        for (const char *name : {"CLAUDECODE", "KIN_ACTOR"}) {
+            qputenv(name, QByteArray(name) == "CLAUDECODE" ? "1" : "robot");
+            Board board(true, true);
+            qunsetenv(name);
+            QVERIFY(!board.draftTo("Sanne Bakker", "Hello", "Hi").isEmpty());
+            QVERIFY(board.backend->cantSend().startsWith("only you can send"));
+            QCOMPARE(tries(board), 0);
+            QCOMPARE(board.backend->drafts().size(), 1);
+            // Nor does it take back a "not interested", by setting another status or by undo.
+            const auto no = [&] { return board.file("people/sanne-bakker.md").contains("\noutreach: not interested\n"); };
+            board.backend->setOutreach(board.id("Sanne Bakker"), "not interested");
+            QTRY_VERIFY(no());
+            board.backend->setOutreach(board.id("Sanne Bakker"), "contacted");
+            QTRY_VERIFY2(board.backend->notice().contains("only you can change that"), qPrintable(board.backend->notice()));
+            board.backend->undoLast();
+            QTRY_VERIFY2(board.backend->notice().contains("only you can do that"), qPrintable(board.backend->notice()));
+            QVERIFY(no());
+        }
+        // Keys pressed by the screenshot script, main.cpp's look mode.
+        Board board(true, true);
+        board.backend->setOpenedBy("a script");
+        QVERIFY(!board.draftTo("Sanne Bakker", "Hello", "Hi").isEmpty());
+        QCOMPARE(tries(board), 0);
+        // Someone who said no.
+        board.backend->setOpenedBy("cli");
+        QCOMPARE(board.backend->cantSend(), QString());
+        board.backend->setOutreach(board.id("Sanne Bakker"), "not interested");
+        QTRY_VERIFY(board.backend->drafts()[0].toMap()["problem"].toString().contains("not interested"));
+        QCOMPARE(tries(board), 0);
+        QCOMPARE(board.file("people/sanne-bakker.md").count("mail out: Hello"), 0);
+        QCOMPARE(board.backend->drafts().size(), 1);
+    }
+
+    void sendsFromHereWithAServer() {
+        Served s;
+        QVERIFY(s.start({}, true));
+        QTRY_VERIFY(s.backend->loaded() && !s.backend->people().isEmpty());
+        QString sanne;
+        for (const QVariant &p : s.backend->people())
+            if (p.toMap()["name"].toString() == "Sanne Bakker")
+                sanne = p.toMap()["id"].toString();
+        s.backend->saveDraft(sanne, {}, {}, "Your quote", "Hi from here");
+        QTRY_COMPARE(s.backend->drafts().size(), 1);
+        s.backend->sendDraft(s.backend->drafts()[0].toMap());
+        QTRY_COMPARE(s.backend->drafts().size(), 0);
+        QCOMPARE(sentMails(s.dir.path() + "/mail").size(), 1);
+        QFile file(s.dir.path() + "/data/Kin/people/sanne-bakker.md");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readAll().contains("mail out: Your quote [via:: email <kin."));
+
+        // The server goes away before the next one starts: nothing is sent, and Kin says so.
+        s.backend->saveDraft(sanne, {}, {}, "Another", "Hi again");
+        QTRY_COMPARE(s.backend->drafts().size(), 1);
+        const QVariantMap draft = s.backend->drafts()[0].toMap();
+        s.server.terminate();
+        QVERIFY(s.server.waitForFinished(5000));
+        s.backend->sendDraft(draft);
+        QTRY_VERIFY2(s.backend->notice().startsWith("not sent: "), qPrintable(s.backend->notice()));
+        QCOMPARE(sentMails(s.dir.path() + "/mail").size(), 1);
     }
 
     void firstRunEmptyStates() {

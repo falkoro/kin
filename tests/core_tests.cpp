@@ -9,6 +9,8 @@
 #include "frontmatter.h"
 #include "journal.h"
 #include "lint.h"
+#include "mail.h"
+#include "outbound.h"
 #include "privatestore.h"
 #include "server.h"
 #include "settings.h"
@@ -1628,6 +1630,328 @@ private slots:
     }
 };
 
+class OutboundTests : public QObject {
+    Q_OBJECT
+
+    const Actor you{};
+    const Actor claude{"claude-code", "laptop", true, {}};
+    const Source typed{"typed", "", "", "", "2026-12-14T09:12:00"};
+    const QString mid = "<kin.20261214091203.abcdefgh@example.com>";
+
+    // A draft to Sanne, by Claude.
+    QString drafted(Board &b, const QString &subject = "Your quote", const QString &text = "Hi Sanne,\n\nHere it is.") {
+        return b.w().writeDraft("Sanne", "", subject, text, typed, claude).extra["draft"].toString();
+    }
+    Draft draft(Board &b, const QString &id) {
+        for (const Draft &d : readDrafts(b.dir.path()))
+            if (d.id == id)
+                return d;
+        return {};
+    }
+
+private slots:
+    void onlyPlainAddresses() {
+        for (const char *good : {"sanne@acme.example", "a.b+c@mail.acme.example", "o'neil_1@x-y.example"})
+            QVERIFY2(isMailAddress(good), good);
+        for (const char *bad : {"", "sanne", "@acme.example", "sanne@", "sanne@acme", "-oops@acme.example", "a b@acme.example", "a@b@acme.example",
+                                "a@acme.example,b@acme.example", "a@acme.example b@acme.example", "Sanne <sanne@acme.example>", "a@acme.example\nBcc: b@x.example",
+                                "a@acme.example\r", ".a@acme.example", "a..b@acme.example", "|sh@acme.example", "/etc/x@acme.example", "a@-acme.example",
+                                "a@acme.example.", "\"a\"@acme.example", "a(b)@acme.example", "s\xc3\xa4nne@acme.example", "a@\xc3\xa4.example", "a@[127.0.0.1]"})
+            QVERIFY2(!isMailAddress(QString::fromUtf8(bad)), bad);
+        QVERIFY(!isMailAddress(QString(65, 'a') + "@acme.example"));
+    }
+
+    void theSenderIsOneAddress() {
+        QString name, address;
+        QVERIFY(parseFrom("Robin Example <robin@me.example>", &name, &address));
+        QCOMPARE(name + "|" + address, QString("Robin Example|robin@me.example"));
+        QVERIFY(parseFrom("robin@me.example", &name, &address));
+        QCOMPARE(name + "|" + address, QString("|robin@me.example"));
+        QVERIFY(parseFrom("\"Example, Robin\" <robin@me.example>", &name, &address));
+        QCOMPARE(name, QString("Example, Robin"));
+        for (const char *bad : {"Robin", "Robin\nBcc: x@y.example <robin@me.example>", "a <b@me.example> <c@me.example>", "a@me.example, b@me.example", "Robin <>"})
+            QVERIFY2(!parseFrom(bad, &name, &address), bad);
+    }
+
+    void theMessage() {
+        Mail mail{"Zoë \"Z\" Example", "zoe@me.example", "sanne@acme.example", "Offerte voor 40 plaatsen – één prijs, tot en met januari 😀",
+                  QString::fromUtf8("Hoi Sanne,\n\nFrom here on = fine.\n.\nEén regel ") + QString(200, 'x') + QString::fromUtf8(" 😀 \nGroet"),
+                  mid, QDateTime(QDate(2026, 12, 14), QTime(9, 12, 3), QTimeZone::fromSecondsAheadOfUtc(3600))};
+        const QByteArray m = message(mail);
+        for (const char c : m)
+            QVERIFY(c == '\n' || (uchar(c) >= 0x20 && uchar(c) < 0x7f));
+        const QList<QByteArray> lines = m.split('\n');
+        for (const QByteArray &line : lines)
+            QVERIFY2(line.size() <= 76 && line != "." && !line.startsWith("From ") && !line.endsWith(' '), line.constData());
+        const qsizetype blank = m.indexOf("\n\n");
+        QStringList headers;
+        for (const QByteArray &line : m.left(blank).split('\n'))
+            if (!line.startsWith(' '))
+                headers << QString::fromLatin1(line.split(':').first());
+        QCOMPARE(headers, (QStringList{"From", "To", "Subject", "Date", "Message-ID", "MIME-Version", "Content-Type", "Content-Transfer-Encoding"}));
+        QVERIFY(m.contains("\nTo: sanne@acme.example\n"));
+        QVERIFY(m.contains("\nDate: 14 Dec 2026 09:12:03 +0100\n") || m.contains("\nDate: Mon, 14 Dec 2026 09:12:03 +0100\n"));
+        // Read back, the text is what was shown.
+        QByteArray body = m.mid(blank + 2);
+        body.replace("=\n", "");
+        QByteArray plain;
+        for (qsizetype i = 0; i < body.size(); ++i) {
+            if (body[i] == '=') {
+                plain += char(body.mid(i + 1, 2).toInt(nullptr, 16));
+                i += 2;
+            } else {
+                plain += body[i];
+            }
+        }
+        QCOMPARE(QString::fromUtf8(plain), mail.text + '\n');
+        mail.fromName.clear();
+        mail.subject = "Plain";
+        QVERIFY(message(mail).startsWith("From: zoe@me.example\nTo: sanne@acme.example\nSubject: Plain\n"));
+        QVERIFY(newMessageId("zoe@me.example", mail.date) != newMessageId("zoe@me.example", mail.date));
+    }
+
+    void nothingHiddenIsMailed() {
+        const QString to = "sanne@acme.example";
+        QCOMPARE(contentProblem(to, "Hello", "Hi"), QString());
+        for (const QString &subject : {QString(), QString("a\nBcc: b@x.example"), QString("a\rb"), QString("a") + QChar(0), QString("a") + QChar(0x2028),
+                                       QString("a") + QChar(0x202E), QString("a") + QChar(0xD800), QString(201, 'a')})
+            QVERIFY2(!contentProblem(to, subject, "Hi").isEmpty(), qPrintable(subject));
+        for (const QString &text : {QString(), QString("a") + QChar(0), QString("a\x1b[2Jb"), QString("a") + QChar(0x202E), QString(50001, 'a')})
+            QVERIFY(!contentProblem(to, "Hello", text).isEmpty());
+        QCOMPARE(plainBody("\r\n \n  Hi\r\nthere\r\n\r\n"), QString("  Hi\nthere"));
+    }
+
+    void whatIsHiddenAndWhatIsWriting() {
+        QString name, address, tags, selectors;
+        for (const char c : QByteArray("phone 0600")) {
+            tags += QChar::fromUcs4(0xE0000 + c);
+            selectors += QChar::fromUcs4(0xE0100 + c);
+        }
+        const QString black = QString::fromUcs4(U"\U0001F3F4");
+        for (const QString &bad : {"Hi" + tags, "Hi" + selectors, black + tags, black + tags + QString::fromUcs4(U"\U000E007F"),
+                                   QString(u"a\u202Ab"), QString(u"a\u202Bb"), QString(u"a\u202Db"), QString(u"a\u2066b"), QString(u"a\u2067b"), QString(u"a\u2069b"),
+                                   QString(u"a\u200Bb"), QString(u"a\u2060b"), QString(u"a\uFEFFb"), QString(u"a\u00ADb"), QString(u"a\u3164b"), QString(u"a\uFFA0b"),
+                                   QString(u"a\uFFF9b"), QString(u"a\u2028b"), QString(u"a\u0085b"), QString(u"a\uFE00\uFE01b"), QString(u"a\u200C\u200D\u200Cb")}) {
+            QVERIFY2(!contentProblem("sanne@acme.example", bad, "Hi").isEmpty(), qPrintable(bad.toUtf8().toHex()));
+            QVERIFY2(!contentProblem("sanne@acme.example", "Hello", bad).isEmpty(), qPrintable(bad.toUtf8().toHex()));
+            QVERIFY2(!parseFrom(bad + " <robin@me.example>", &name, &address), qPrintable(bad.toUtf8().toHex()));
+        }
+        // Persian, Arabic with a number sign, Hebrew; a family, a heart on fire, a keycap, Scotland and the Netherlands.
+        for (const QString &good : {QString(u"نمی\u200Cخواهم"), QString(u"السعر \u0600١٢\u200F!"), QString(u"שלום\u200F (Kin)\u200E"),
+                                    QString(u"👩\u200D👩\u200D👧 ❤\uFE0F\u200D🔥 1\uFE0F\u20E3 ☎\uFE0E"), QString(u"🏴\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F 🇳🇱 👍🏽")}) {
+            QCOMPARE(contentProblem("sanne@acme.example", good, good), QString());
+            QVERIFY2(parseFrom(good + " <robin@me.example>", &name, &address), qPrintable(good));
+        }
+    }
+
+    void onlyYouGoByYourName() {
+        for (const QString &claim : {QString("cli"), QString("window"), QString("CLI"), QString(" Window "), QString("c l i"), QString(u"cl\u200Bi"), QString(u"w\u2060indow"),
+                                     QString(u"cli\u00A0on laptop"), QString("window ON laptop"), QString("cli\non x"), QString("cli on"), QString(u"ｃｌｉ"), QString(u"wi\u3164ndow"),
+                                     QString("window 2"), QString(u"cli\U000E0041"), QString(), QString(u"\u200B")})
+            QCOMPARE(agentName(claim, "mcp"), QString("mcp"));
+        for (const char *own : {"claude-code", "Cline", "codex on laptop", "gemini-cli", "Café"})
+            QCOMPARE(agentName(QString::fromUtf8(own), "mcp"), QString::fromUtf8(own));
+    }
+
+    void onlyYouTakeBackANo() {
+        Board b;
+        const auto status = [&](const QString &path) { return PersonText(b.read(path)).frontMatter().scalar("outreach"); };
+        const QString sanne = "people/sanne-bakker.md";
+        // An agent may set it, and nothing it does takes it off again.
+        const Result no = b.w().setOutreach("Sanne", "not interested", claude);
+        QCOMPARE(no.status, QString("applied"));
+        for (const char *other : {"none", "to contact", "contacted", "replied"}) {
+            const Result r = b.w().setOutreach("Sanne", other, claude);
+            QCOMPARE(r.status, QString("refused"));
+            QVERIFY2(r.reason.contains("only you can change that"), qPrintable(r.reason));
+        }
+        QCOMPARE(b.w().setOutreach("Sanne", "not interested", claude).status, QString("applied"));
+        for (const bool anyway : {false, true})
+            QCOMPARE(b.w().undo(no.change, -1, claude, anyway).status, QString("refused"));
+        QCOMPARE(status(sanne), QString("not interested"));
+
+        // Nor by a merge, whichever is kept, or by undoing one or the person's own making.
+        const Result made = b.w().createPerson({{"name", "Lena Lines"}, {"emails", QJsonArray{"lena@lines.example"}}}, true, typed, claude);
+        QCOMPARE(made.status, QString("applied"));
+        const Result into = b.w().merge("Lena Lines", "Sanne Bakker", claude);
+        QCOMPARE(into.status, QString("applied"));
+        QCOMPARE(status("people/lena-lines.md"), QString("not interested"));
+        QCOMPARE(b.w().undo(into.change, -1, claude).status, QString("refused"));
+        QCOMPARE(b.w().undo(made.change, -1, claude, true).status, QString("refused"));
+        QCOMPARE(status("people/lena-lines.md"), QString("not interested"));
+
+        // You can, and what you undid an agent may put back.
+        QCOMPARE(b.w().undo(into.change, -1, you).status, QString("applied"));
+        const Result lifted = b.w().setOutreach("Sanne", "contacted", you);
+        QCOMPARE(lifted.status, QString("applied"));
+        QCOMPARE(b.w().undo(lifted.change, -1, claude).status, QString("applied"));
+        QCOMPARE(status(sanne), QString("not interested"));
+
+        // A status Kin can't read may be a no; it doesn't push out a plain one.
+        put(b.dir.path(), "people/tom.md", person("id: p-t0m1\nname: Tom Tulip\noutreach: never again"));
+        QCOMPARE(b.w().setOutreach("Tom", "contacted", claude).status, QString("refused"));
+        QCOMPARE(b.w().merge("Sanne Bakker", "Tom Tulip", claude).status, QString("applied"));
+        QCOMPARE(status(sanne), QString("not interested"));
+    }
+
+    void anOutcomeToldTwiceIsRecordedOnce() {
+        Board b;
+        const auto told = [&](const QString &id, const QString &outcome) {
+            b.w().startMail(id, draft(b, id).version(), mid, you);
+            const Result first = b.w().endMail(id, mid, outcome, "", false, you, kToday);
+            const QStringList lines = b.journalLines();
+            const Result again = b.w().endMail(id, mid, outcome, "", false, you, kToday);
+            return first.status == "applied" && again.status == "applied" && again.change == first.change && again.echo == first.echo
+                   && b.journalLines() == lines;
+        };
+        for (const char *outcome : {"not_sent", "unsure", "sent"})
+            QVERIFY2(told(drafted(b), outcome), outcome);
+        const QString file = b.read("people/sanne-bakker.md");
+        QCOMPARE(file.count("mail out: Your quote"), 1);
+        // Another outcome, or an agent asking, is still refused.
+        const QString id = drafted(b);
+        b.w().startMail(id, draft(b, id).version(), mid, you);
+        QCOMPARE(b.w().endMail(id, mid, "not_sent", "", false, you, kToday).status, QString("applied"));
+        QCOMPARE(b.w().endMail(id, mid, "sent", "", false, you, kToday).status, QString("refused"));
+        QCOMPARE(b.w().endMail(id, mid, "not_sent", "", false, claude, kToday).status, QString("refused"));
+        QCOMPARE(b.read("people/sanne-bakker.md"), file);
+    }
+
+    void forgetFindsEveryDraftFile() {
+        Board b;
+        const QString id = drafted(b), text = b.read("drafts/" + id + ".md");
+        put(b.dir.path(), "drafts/" + id + "-copy.md", text.toUtf8());
+        put(b.dir.path(), "drafts/no-id.md", QString(text).remove("id: " + id + "\n").toUtf8());
+        QFile latin(b.dir.path() + "/drafts/latin.md");
+        QVERIFY(latin.open(QIODevice::WriteOnly) && latin.write(QString(text).replace("Hi Sanne", "Hi Zo\xEB").toLatin1()) > 0);
+        latin.close();
+        put(b.dir.path(), "drafts/other.md", person("id: d-0th3\nperson: p-other\nto: x@y.example\nsubject: Hi", "Hi\n"));
+        put(b.dir.path(), "drafts/readme.md", "Sanne's drafts.\n");
+        const Result r = b.w().forget("Sanne", you, false, kToday);
+        QCOMPARE(r.status, QString("applied"));
+        QCOMPARE(QDir(b.dir.path() + "/drafts").entryList(QDir::Files), (QStringList{"other.md", "readme.md"}));
+        // It says which file it can't tell about, and doesn't delete that.
+        QVERIFY2(r.echo.contains("drafts/readme.md") && !r.echo.contains("other.md"), qPrintable(r.echo));
+    }
+
+    void statusIsOneLineAndUndoes() {
+        Board b;
+        const QString before = b.read("people/sanne-bakker.md");
+        const Result r = b.w().setOutreach("Sanne", "to contact", claude);
+        QCOMPARE(r.status, QString("applied"));
+        const auto [added, removed] = diff(before.split('\n'), b.read("people/sanne-bakker.md").split('\n'));
+        QCOMPARE(added, QStringList{"outreach: to contact"});
+        QCOMPARE(removed, QStringList{});
+        b.w().undo(r.change, -1, you);
+        QCOMPARE(b.read("people/sanne-bakker.md"), before);
+        QCOMPARE(b.w().setOutreach("Acme", "contacted", you).status, QString("refused"));
+        QCOMPARE(b.w().setOutreach("Sanne", "none", you).change, QString());   // nothing to do, nothing written
+        QCOMPARE(b.read("people/sanne-bakker.md"), before);
+    }
+
+    void olderFoldersNeedNothing() {
+        Board b;
+        const QString people = b.read("people/sanne-bakker.md");
+        QVERIFY(readDrafts(b.dir.path()).isEmpty());
+        for (const Problem &p : lint(b.w(), false, you).problems)
+            QVERIFY2(!p.message.contains("draft") && !p.message.contains("outreach"), qPrintable(p.message));
+        QCOMPARE(b.read("people/sanne-bakker.md"), people);
+        QVERIFY(!QDir(b.dir.path() + "/drafts").exists());
+        QVERIFY(!drafted(b).isEmpty());   // and it is made when the first draft is
+        QCOMPARE(b.read("people/sanne-bakker.md"), people);
+    }
+
+    void aMailIsStartedOnce() {
+        Board b;
+        const QString id = drafted(b);
+        const QString version = draft(b, id).version();
+        QCOMPARE(b.w().startMail(id, version, mid, claude).status, QString("refused"));
+        QCOMPARE(b.w().startMail(id, version, mid, Actor{"api", "phone", true, {}}).status, QString("refused"));
+        QCOMPARE(b.w().startMail(id, version, "<x>\nBcc: b@x.example", you).status, QString("refused"));
+        // Changed after it was read.
+        b.w().changeDraft(id, {{"text", "Hi Sanne,\n\nHere it is, cheaper."}}, typed, claude);
+        const Result changed = b.w().startMail(id, version, mid, you);
+        QCOMPARE(changed.status, QString("refused"));
+        QVERIFY(changed.extra["changed"].toBool());
+        QCOMPARE(draft(b, id).state, QString());
+
+        const QString now = draft(b, id).version();
+        QCOMPARE(b.w().startMail(id, now, mid, you).status, QString("applied"));
+        QCOMPARE(b.w().startMail(id, now, mid, you).status, QString("refused"));
+        QCOMPARE(b.w().changeDraft(id, {{"subject", "Other"}}, typed, you).status, QString("refused"));
+        QCOMPARE(b.w().dropDraft(id, you).status, QString("refused"));
+        // Cut off: after a while nobody knows, and it still can't go again.
+        const Draft d = draft(b, id);
+        QCOMPARE(d.stateAt(d.started.addSecs(10)), QString("sending"));
+        QCOMPARE(d.stateAt(d.started.addSecs(sendingUnsureAfterSeconds + 1)), QString("unsure"));
+        QCOMPARE(b.w().endMail(id, "<kin.other-one@example.com>", "sent", "", false, you, kToday).status, QString("refused"));
+        QCOMPARE(b.w().endMail(id, mid, "sent", "", false, claude, kToday).status, QString("refused"));
+        QCOMPARE(b.w().endMail(id, mid, "not_sent", "no network", false, you, kToday).status, QString("applied"));
+        QCOMPARE(draft(b, id).stateAt(QDateTime::currentDateTime()), QString("draft"));
+    }
+
+    void aSentMailIsOnTheTimelineForGood() {
+        Board b;
+        b.w().setOutreach("Sanne", "to contact", you);
+        const QString id = drafted(b);
+        b.w().startMail(id, draft(b, id).version(), mid, you);
+        const Result sent = b.w().endMail(id, mid, "sent", "", false, you, kToday);
+        QCOMPARE(sent.status, QString("applied"));
+        const QString file = b.read("people/sanne-bakker.md");
+        QVERIFY2(file.contains("- 2026-12-14 mail out: Your quote [via:: email " + mid + "] ^k-"), qPrintable(file));
+        QVERIFY(file.contains("\noutreach: contacted\n"));
+        QVERIFY(readDrafts(b.dir.path()).isEmpty());
+
+        const Result undo = b.w().undo(sent.change, -1, you);
+        QCOMPARE(undo.status, QString("refused"));
+        QVERIFY2(undo.reason.contains("can't be unsent"), qPrintable(undo.reason));
+        QVERIFY(b.w().undo(sent.change, 0, you, true).status != "applied");
+        QCOMPARE(b.read("people/sanne-bakker.md"), file);
+        // Nor does undoing what came before bring the draft back.
+        for (const QString &line : b.journalLines()) {
+            const QJsonObject c = QJsonDocument::fromJson(line.toUtf8()).object();
+            if (c["op"].toString() == "draft")
+                b.w().undo(c["id"].toString(), -1, you, true);
+        }
+        QVERIFY(readDrafts(b.dir.path()).isEmpty());
+        QCOMPARE(b.w().startMail(id, "x", mid, you).status, QString("error"));
+    }
+
+    void mergeAndForgetTakeDraftsAlong() {
+        Board b;
+        put(b.dir.path(), "people/s-bakker.md", person("id: p-sb22\nname: S. Bakker\noutreach: replied\nemails:\n  - s@bakker.example"));
+        b.writer = std::make_unique<Writer>(b.dir.path(), "test", b.locks.path());
+        b.w().setOutreach("Sanne Bakker", "contacted", you);
+        const QString id = drafted(b, "Secretariat");
+        QCOMPARE(b.w().merge("S. Bakker", "Sanne Bakker", you).status, QString("applied"));
+        QCOMPARE(draft(b, id).person, QString("p-sb22"));
+        QVERIFY(b.read("people/s-bakker.md").contains("\noutreach: replied\n"));
+        b.w().startMail(id, draft(b, id).version(), mid, you);
+        b.w().endMail(id, mid, "sent", "", false, you, kToday);
+        QCOMPARE(b.w().writeDraft("p-sb22", "", "Umbrella", "Hi", typed, you).status, QString("refused"));   // two addresses now: say which
+        QCOMPARE(b.w().writeDraft("p-sb22", "s@bakker.example", "Umbrella", "Hi", typed, you).status, QString("applied"));
+        QCOMPARE(b.w().forget("p-sb22", you, false, kToday).status, QString("applied"));
+        QVERIFY(QDir(b.dir.path() + "/drafts").entryList(QDir::Files).isEmpty());
+        for (const QString &line : b.journalLines())
+            for (const char *trace : {"Secretariat", "Umbrella", "Here it is", "sanne@acme", "Bakker"})
+                QVERIFY2(!line.contains(trace), qPrintable(line));
+    }
+
+    void lintNamesOddDraftsAndStatuses() {
+        Board b;
+        put(b.dir.path(), "people/lena.md", person("id: p-l1n3\nname: Lena Lines\noutreach: perhaps\nemails:\n  - lena@lines.example"));
+        put(b.dir.path(), "drafts/d-none.md", person("id: d-none\nperson: p-gone\nto: x@y.example\nsubject: Hi", "Hi\n"));
+        put(b.dir.path(), "drafts/readme.md", "Not a draft.\n");
+        b.writer = std::make_unique<Writer>(b.dir.path(), "test", b.locks.path());
+        const LintReport seen = lint(b.w(), false, you);
+        QCOMPARE(countOf(seen.problems, "who isn't in Kin"), 1);
+        QCOMPARE(countOf(seen.problems, "not a draft Kin can read"), 1);
+        QCOMPARE(countOf(seen.problems, "outreach \"perhaps\" can't be read"), 1);
+        // A status Kin can't read may be a no, so it isn't mailed.
+        QCOMPARE(b.w().writeDraft("Lena", "", "Hi", "Hi", typed, you).status, QString("refused"));
+    }
+};
+
 class BackupTests : public QObject {
     Q_OBJECT
     QTemporaryDir m_cache;
@@ -1945,6 +2269,7 @@ int main(int argc, char **argv) {
     { SettingsTests t; failed |= QTest::qExec(&t, argc, argv); }
     { ShortFormTests t; failed |= QTest::qExec(&t, argc, argv); }
     { AgentTests t; failed |= QTest::qExec(&t, argc, argv); }
+    { OutboundTests t; failed |= QTest::qExec(&t, argc, argv); }
     { BackupTests t; failed |= QTest::qExec(&t, argc, argv); }
     { VcardTests t; failed |= QTest::qExec(&t, argc, argv); }
     return failed;

@@ -238,6 +238,7 @@ Item {
                     Label {
                         horizontalAlignment: Text.AlignLeft
                         Layout.fillWidth: true
+                        textFormat: Text.PlainText
                         text: {
                             const rest = backend.owed.slice(5);
                             const names = [...new Set(rest.map(o => o.person.name))].slice(0, 2);

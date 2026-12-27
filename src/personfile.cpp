@@ -88,6 +88,21 @@ bool isTwoWay(const QString &type) {
     return twoWay.contains(type);
 }
 
+const QStringList &outreachStatuses() {
+    static const QStringList statuses = {"to contact", "contacted", "replied", "not interested"};
+    return statuses;
+}
+
+QString outreachStatus(const QString &text) {
+    const QString s = text.toLower().replace('-', ' ').replace('_', ' ').simplified();
+    return outreachStatuses().contains(s) ? s : QString();
+}
+
+bool maybeNo(const QString &outreach) {
+    const QString status = outreachStatus(outreach);
+    return status == "not interested" || (status.isEmpty() && !outreach.trimmed().isEmpty());
+}
+
 QString Via::text() const {
     return detail.isEmpty() ? kind : kind + ' ' + detail;
 }

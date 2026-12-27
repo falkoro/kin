@@ -29,6 +29,7 @@
 #include "dates.h"
 #include "journal.h"
 #include "mcp.h"
+#include "outbound.h"
 #include "settings.h"
 
 // --- HTTP -----------------------------------------------------------------
@@ -431,7 +432,8 @@ private:
     static QString clientName(const Request &r) {
         static const QRegularExpression ok("^[A-Za-z0-9._ -]{1,60}$");
         const QString c = QString::fromUtf8(r.headers.value("kin-client")).trimmed();
-        return ok.match(c).hasMatch() ? c : "api";
+        // The owner's own window and command line say exactly this; anything that only reads like it doesn't pass.
+        return isOwner(c) ? c : ok.match(c).hasMatch() ? agentName(c, "api") : "api";
     }
 
     Response api(const QString &command, const Request &r, const QString &device) {

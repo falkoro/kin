@@ -24,7 +24,7 @@ ApplicationWindow {
     readonly property bool typing: activeFocusItem instanceof TextInput
     readonly property bool keys: !typing && !overlay.opened && !dialogOpen
     property bool dialogOpen: false
-    property int page: 0          // 0 Today, 1 People, 2 Changes, 3 a person
+    property int page: 0          // 0 Today, 1 People, 2 Changes, 3 a person, 4 Outreach
     property int pageBefore: 0
 
     onActiveChanged: backend.active = active
@@ -41,6 +41,12 @@ ApplicationWindow {
     Connections {
         target: backend
         function onAdded(id) { win.openPerson(id); }
+        // The draft changed after it was read: show it as it is now.
+        function onDraftChanged(id) {
+            const now = backend.drafts.find(d => d.id === id);
+            if (now && !win.dialogOpen)
+                sending.look(now, true);
+        }
     }
     function show(index) {
         if (page === 3)
@@ -67,6 +73,7 @@ ApplicationWindow {
     Shortcut { sequence: "T"; enabled: win.keys; onActivated: win.show(0) }
     Shortcut { sequence: "P"; enabled: win.keys; onActivated: win.show(1) }
     Shortcut { sequence: "C"; enabled: win.keys; onActivated: win.show(2) }
+    Shortcut { sequence: "B"; enabled: win.keys; onActivated: win.show(4) }
     Shortcut { sequence: "/"; enabled: win.keys; onActivated: { win.show(1); people.focusSearch(); } }
     // An import lands in Today's To review, so that is where it opens.
     Shortcut { sequence: "I"; enabled: win.keys; onActivated: { win.show(0); backend.importContacts(); } }
@@ -99,13 +106,13 @@ ApplicationWindow {
                 spacing: 28
 
                 Repeater {
-                    model: [qsTr("Today"), qsTr("People"), qsTr("Changes")]
+                    model: [[qsTr("Today"), 0], [qsTr("People"), 1], [qsTr("Outreach"), 4], [qsTr("Changes"), 2]]
                     delegate: Label {
-                        required property string modelData
-                        required property int index
+                        required property var modelData
+                        readonly property int index: modelData[1]
                         readonly property bool current: win.page === index || (win.page === 3 && win.pageBefore === index)
                         objectName: "tab" + index
-                        text: modelData
+                        text: modelData[0]
                         font.pixelSize: theme.textSize + 8
                         font.bold: current
                         color: current ? theme.bright : theme.secondary
@@ -160,6 +167,15 @@ ApplicationWindow {
                         active: win.page === 3 && win.keys
                         onOpen: id => win.openPerson(id)
                         onGone: win.show(win.pageBefore)
+                        onWrite: person => composer.write(person, null)
+                        onStand: person => standing.ask(person)
+                    }
+                    OutreachPage {
+                        active: win.page === 4 && win.keys
+                        onOpen: id => win.openPerson(id)
+                        onWrite: (person, draft) => composer.write(person, draft)
+                        onSend: draft => sending.look(draft, false)
+                        onStand: person => standing.ask(person)
                     }
                 }
 
@@ -200,6 +216,7 @@ ApplicationWindow {
                     elide: Text.ElideRight
                     font.pixelSize: theme.textSize + 2
                     color: backend.notice !== "" ? theme.accentText : theme.text
+                    textFormat: Text.PlainText
                     text: {
                         if (backend.notice !== "")
                             return backend.notice;
@@ -218,6 +235,9 @@ ApplicationWindow {
     }
 
     KeysOverlay { id: overlay }
+    Composer { id: composer }
+    SendDialog { id: sending }
+    StandDialog { id: standing }
 
     // Undo found the line edited since: both versions, and the choice.
     Popup {

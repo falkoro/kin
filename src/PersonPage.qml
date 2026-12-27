@@ -10,6 +10,8 @@ Item {
     property bool active
     signal open(string id)
     signal gone()
+    signal write(var person)
+    signal stand(var person)
     function clear() {}
     function focusSearch() {}
 
@@ -46,6 +48,8 @@ Item {
         enabled: page.active && page.selLine !== null
         onActivated: backend.openSource({ ref: page.selLine.via.replace(/^\S+\s*/, "") })
     }
+    Shortcut { sequence: "W"; enabled: page.active && page.p.id !== undefined; onActivated: page.write(page.p) }
+    Shortcut { sequence: "G"; enabled: page.active && page.p.id !== undefined; onActivated: page.stand(page.p) }
     Shortcut { sequence: "M"; enabled: page.active && page.p.id !== undefined; onActivated: merging.open() }
     Shortcut { sequence: "Shift+Del"; enabled: page.active && page.p.id !== undefined; onActivated: forgetting.open() }
 
@@ -68,6 +72,7 @@ Item {
             spacing: 14
             Label {
                 objectName: "personName"
+                textFormat: Text.PlainText
                 text: page.p.name || ""
                 font.pixelSize: theme.textSize + 14
                 font.bold: true
@@ -77,6 +82,7 @@ Item {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignBaseline
+                textFormat: Text.PlainText
                 text: {
                     const kind = Words.kind(page.p.kind || "", backend.kinds, translator.language);
                     const label = kind.charAt(0).toUpperCase() + kind.slice(1);
@@ -86,7 +92,9 @@ Item {
                 font.pixelSize: theme.textSize + 4
                 elide: Text.ElideRight
             }
-            KeyHint { key: "e"; word: qsTr("edit the file") }
+            KeyHint { key: "w"; word: qsTr("write e-mail") }
+            KeyHint { key: "g"; word: qsTr("where they stand"); Layout.leftMargin: 10 }
+            KeyHint { key: "e"; word: qsTr("edit the file"); Layout.leftMargin: 10 }
             KeyHint { key: "Esc"; word: qsTr("back"); Layout.leftMargin: 10 }
         }
         RowLayout {
@@ -103,16 +111,17 @@ Item {
                            ? qsTr("Today, %1").arg(page.p.last_contact.type)
                            : qsTr("%1, %2").arg(Words.shortDate(page.p.last_contact.date, translator.language)).arg(page.p.last_contact.type))
                         : qsTr("never")],
+                    [qsTr("Outreach"), Words.outreach(page.p.outreach || "", translator.language)],
                     [qsTr("File"), backend.remote ? (page.p.file || "") : backend.where + "/" + (page.p.file || "")]
                 ]
                 delegate: ColumnLayout {
                     required property var modelData
                     spacing: 6
                     Layout.fillWidth: false
-                    Layout.maximumWidth: 360
+                    Layout.maximumWidth: 300
                     Label { text: modelData[0]; color: theme.secondary; font.pixelSize: theme.textSize + 1 }
                     Label {
-                        Layout.maximumWidth: 360
+                        Layout.maximumWidth: 300
                         text: modelData[1].charAt(0).toUpperCase() + modelData[1].slice(1)
                         color: theme.text
                         font.pixelSize: theme.textSize + 2
@@ -492,6 +501,7 @@ Item {
             Label {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: qsTr("Merge someone into %1").arg(page.p.name || "")
                 font.bold: true
                 font.pixelSize: theme.textSize + 4
@@ -528,6 +538,7 @@ Item {
                     required property var modelData
                     required property int index
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: modelData.org && modelData.org.name ? qsTr("%1, %2").arg(modelData.name).arg(modelData.org.name) : modelData.name
                     color: index === merging.pick ? theme.bright : theme.text
                     font.bold: index === merging.pick
@@ -569,6 +580,7 @@ Item {
             Label {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: qsTr("Forget %1?").arg(page.p.name || "")
                 font.bold: true
                 font.pixelSize: theme.textSize + 4
@@ -594,7 +606,8 @@ Item {
                 id: forgetName
                 objectName: "forgetName"
                 Layout.fillWidth: true
-                placeholderText: qsTr("Type %1 to confirm").arg(page.p.name || "")
+                // A placeholder has no textFormat, and a "<" could make it HTML.
+                placeholderText: qsTr("Type %1 to confirm").arg((page.p.name || "").replace(/</g, "‹"))
                 Material.roundedScale: theme.radius
                 onAccepted: {
                     if (text.trim() !== page.p.name)

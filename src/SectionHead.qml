@@ -22,6 +22,7 @@ RowLayout {
     Label {
         Layout.fillWidth: true
         text: parent.detail
+        horizontalAlignment: Text.AlignLeft
         color: theme.secondary
         font.pixelSize: theme.textSize + 2
         elide: Text.ElideRight

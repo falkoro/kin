@@ -22,6 +22,7 @@ Popup {
             ["Space", qsTr("Tell Kin what happened")], ["Esc", qsTr("Leave the line, or go back")],
             ["/", qsTr("Search people")], ["t  p  c", qsTr("Today, People, Changes")],
             ["Ctrl+Z", qsTr("Undo your last action")], ["Ctrl+Shift+Z", qsTr("Redo")],
+            ["b", qsTr("Outreach")],
             ["i", qsTr("Import contacts from a .vcf file")],
             ["?", qsTr("Show or hide the shortcuts")], ["Q", qsTr("Quit")]] },
         { title: qsTr("Owed, Going quiet, People"), keys: [
@@ -37,6 +38,31 @@ Popup {
             ["Shift+E", qsTr("Edit the private facts")], ["m", qsTr("Merge with another person")],
             ["Shift+Del", qsTr("Forget this person")], ["a", qsTr("Mark all as seen")]] }
     ]
+    readonly property var outreach: [
+        ["w", capital(qsTr("write e-mail"))], ["g", capital(qsTr("where they stand"))],
+        ["Shift+S", capital(qsTr("read and send"))], ["↵  Del", qsTr("Change or drop a draft")]]
+    function capital(text) { return text.charAt(0).toUpperCase() + text.slice(1); }
+
+    component Key: RowLayout {
+        property var pair
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        spacing: 12
+        Label {
+            Layout.preferredWidth: 104
+            text: parent.pair[0]
+            color: theme.accentText
+            font.bold: true
+            font.pixelSize: theme.textSize + 2
+        }
+        Label {
+            Layout.fillWidth: true
+            text: parent.pair[1]
+            color: theme.text
+            font.pixelSize: theme.textSize + 2
+            wrapMode: Text.Wrap
+        }
+    }
 
     ColumnLayout {
         width: parent.width
@@ -64,26 +90,31 @@ Popup {
                     }
                     Repeater {
                         model: modelData.keys
-                        delegate: RowLayout {
+                        delegate: Key {
                             required property var modelData
-                            Layout.fillWidth: true
-                            spacing: 12
-                            Label {
-                                Layout.preferredWidth: 104
-                                text: modelData[0]
-                                color: theme.accentText
-                                font.bold: true
-                                font.pixelSize: theme.textSize + 2
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData[1]
-                                color: theme.text
-                                font.pixelSize: theme.textSize + 2
-                                wrapMode: Text.Wrap
-                            }
+                            pair: modelData
                         }
                     }
+                }
+            }
+        }
+        Label {
+            text: qsTr("Outreach")
+            font.bold: true
+            font.pixelSize: theme.textSize + 2
+            color: theme.bright
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: -7
+            columns: 3
+            columnSpacing: 32
+            rowSpacing: 9
+            Repeater {
+                model: overlay.outreach
+                delegate: Key {
+                    required property var modelData
+                    pair: modelData
                 }
             }
         }
