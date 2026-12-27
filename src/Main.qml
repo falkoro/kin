@@ -216,6 +216,7 @@ ApplicationWindow {
                     elide: Text.ElideRight
                     font.pixelSize: theme.textSize + 2
                     color: backend.notice !== "" ? theme.accentText : theme.text
+                    textFormat: Text.PlainText
                     text: {
                         if (backend.notice !== "")
                             return backend.notice;

@@ -1249,6 +1249,16 @@ Result Writer::undo(const QString &changeId, int edit, const Actor &actor, bool 
                                             : QString("%1 lines were edited since; restore them anyway?").arg(conflicts.size());
             return false;
         }
+        // Whatever the change was, an agent's undo leaves a "not interested" standing.
+        for (const Record &r : m_vault.records()) {
+            const auto now = files.texts.constFind(r.path);
+            if (isOwner(actor.client) || !maybeNo(r.outreach) || now == files.texts.cend())
+                continue;
+            if (files.removed.contains(r.path) || !maybeNo(now->frontMatter().scalar("outreach"))) {
+                *reason = "Not undone: that would take \"" + r.outreach + "\" off " + r.name + ", and only you can do that, not " + actor.client + ".";
+                return false;
+            }
+        }
         c.echo = "Undid: " + target->echo;
         return true;
     });
@@ -1329,10 +1339,10 @@ Result Writer::merge(const QString &keepWho, const QString &goneWho, const Actor
                 pk->setKey(key, gf.scalar(key).trimmed());
         }
         // Whoever got furthest decides, so a "not interested" on either stays.
-        // One Kin can't read might be a no, so it stays too.
+        // One Kin can't read might be a no, so it stays too, unless the other is a plain no.
         const auto rank = [](const QString &status) {
-            const qsizetype i = outreachStatuses().indexOf(status);
-            return status.isEmpty() ? -1 : i < 0 ? outreachStatuses().size() : i;
+            const qsizetype i = outreachStatuses().indexOf(status), no = outreachStatuses().size();
+            return status.isEmpty() ? -1 : i < 0 ? no : status == "not interested" ? no + 1 : i;
         };
         if (rank(gone->outreach) > rank(keep->outreach))
             pk->setKey("outreach", gone->outreach);
@@ -1404,6 +1414,7 @@ Result Writer::forget(const QString &who, const Actor &actor, bool backups, QDat
         return e;
     const QString id = r->id, name = r->name;
     const QStringList names = QStringList{name, who} + r->aliases + r->emails + r->phones;
+    QStringList unclear;   // drafts Kin can't tell whose they are
     // The journal keeps only the id: no name, no text.
     Result result = commit(start("forget", actor, {}, {{"subject", id}}), [&](Change &c, Files &files, QString *reason) {
         const Record *now = m_vault.byId(id);
@@ -1414,9 +1425,16 @@ Result Writer::forget(const QString &who, const Actor &actor, bool backups, QDat
         if (!m_journal.scrub(id, names, reason))
             return false;
         files.remove(now->path);
-        for (const Draft &d : readDrafts(m_folder)) {
-            if (d.person == id)
-                files.remove(d.path);
+        // Every file in drafts/ that names them, also a copy or one Kin doesn't load.
+        const QDir drafts(m_folder + "/drafts");
+        for (const QString &file : drafts.entryList({"*.md"}, QDir::Files, QDir::Name)) {
+            const QString path = "drafts/" + file;
+            QFile in(drafts.filePath(file));
+            const QString person = in.open(QIODevice::ReadOnly) ? draftFrom(path, PersonText(QString::fromUtf8(in.readAll()))).person : QString();
+            if (person == id && Files::allowed(path))
+                files.remove(path);
+            else if (person == id || person.isEmpty())
+                unclear << path;
         }
         c.echo = "Forgot a person";
         return true;
@@ -1425,6 +1443,11 @@ Result Writer::forget(const QString &who, const Actor &actor, bool backups, QDat
         return result;
     result.echo = "Forgot " + name + ".";
     result.extra = {{"forgot", id}};
+    if (!unclear.isEmpty()) {
+        result.extra["unclear"] = QJsonArray::fromStringList(unclear);
+        result.echo += " Kin can't read who " + unclear.join(", ") + (unclear.size() == 1 ? " is" : " are") + " for; look at "
+                       + (unclear.size() == 1 ? "it" : "them") + " yourself.";
+    }
     if (backups) {
         const QDate until = today.addDays(30);
         result.extra["backups_until"] = until.toString(Qt::ISODate);

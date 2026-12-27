@@ -13,15 +13,19 @@
 
 namespace {
 
-// Text that would look different on screen from what is sent: control
-// characters, halves of a character, and the marks that reverse a line.
-bool hiddenCharacters(const QString &text, bool lines) {
-    return !text.isValidUtf16() || std::any_of(text.begin(), text.end(), [&](const QChar c) {
-        if (lines && (c == '\n' || c == '\t'))
-            return false;
-        return c.category() == QChar::Other_Control || c.unicode() == 0x2028 || c.unicode() == 0x2029
-               || c.unicode() == 0x202D || c.unicode() == 0x202E;
-    });
+bool isSelector(uint c) { return (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0x180B && c <= 0x180F); }   // picks how the one before it looks
+
+// Unseen, but part of writing Persian, Arabic, Hebrew or an emoji: joiners and direction marks.
+bool isJoiner(uint c) { return (c >= 0x200C && c <= 0x200F) || c == 0x061C || c == 0x034F; }
+
+// Never seen, and with no use in a mail: control and format characters (Arabic
+// number signs are format characters you do see), fillers and tags.
+bool isHidden(uint c) {
+    const QChar::Category category = QChar::category(c);
+    return category == QChar::Other_Control || category == QChar::Separator_Line || category == QChar::Separator_Paragraph
+           || (category == QChar::Other_Format && !(c >= 0x0600 && c <= 0x0605) && c != 0x06DD) || c == 0x115F || c == 0x1160
+           || c == 0x17B4 || c == 0x17B5 || c == 0x2065 || c == 0x3164 || c == 0xFFA0 || (c >= 0xFFF0 && c <= 0xFFF8)
+           || (c >= 0xE0000 && c <= 0xE0FFF);
 }
 
 bool has(const QStringList &addresses, const QString &address) {
@@ -34,6 +38,25 @@ QString withBody(const PersonText &file, const QString &text) {
 }
 
 } // namespace
+
+bool hiddenCharacters(const QString &text, bool lines) {
+    if (!text.isValidUtf16())
+        return true;
+    // Scotland's flag is a black one with its region (gbsct) in tags behind it.
+    static const QRegularExpression flag("\\x{1F3F4}[\\x{E0030}-\\x{E0039}\\x{E0061}-\\x{E007A}]{3,6}\\x{E007F}");
+    int unseen = 0;   // joiners and selectors in a row; no writing needs three, and a row can spell a message
+    bool selected = false;
+    for (const uint c : QString(text).replace(flag, "x").toUcs4()) {
+        const bool selector = isSelector(c);
+        unseen = selector || isJoiner(c) ? unseen + 1 : 0;
+        if (unseen > 2 || (selector && selected))
+            return true;
+        selected = selector;
+        if (!unseen && isHidden(c) && !(lines && (c == '\n' || c == '\t')))
+            return true;
+    }
+    return false;
+}
 
 QString draftVersion(const QString &to, const QString &subject, const QString &text) {
     const QByteArray all = QStringList{to, subject, text}.join(QChar(0)).toUtf8();
@@ -125,7 +148,7 @@ QString contentProblem(const QString &to, const QString &subject, const QString 
         return "\"" + cleanText(to, 80) + "\" isn't one plain e-mail address";
     if (subject.trimmed().isEmpty())
         return "it has no subject";
-    if (hiddenCharacters(subject, false))
+    if (hiddenCharacters(subject))
         return "the subject has a line break or another hidden character";
     if (subject.size() > 200)
         return "the subject is longer than 200 characters";
@@ -159,6 +182,20 @@ QString recipientProblem(const Vault &vault, const QString &person, const QStrin
 }
 
 bool isOwner(const QString &client) { return client == "cli" || client == "window"; }
+
+QString agentName(const QString &name, const QString &otherwise) {
+    QString seen;
+    for (const uint c : name.simplified().toUcs4()) {
+        if (!isHidden(c) && !isJoiner(c) && !isSelector(c))
+            seen += QChar::fromUcs4(c);
+    }
+    seen = seen.simplified().left(60).trimmed();
+    // The part before " on <machine>", letters and digits only.
+    static const QRegularExpression rest("[^\\p{L}\\p{N}]+");
+    QString who = (seen + " on ").normalized(QString::NormalizationForm_KC).toCaseFolded().section(" on ", 0, 0);
+    who.remove(rest);
+    return who.isEmpty() || who == "cli" || who.startsWith("window") ? otherwise : seen;
+}
 
 QString onlyTheOwner(const QString &client) {
     return "only you can send a mail, not " + client + "; open Kin yourself, or run kin send in a terminal of your own";
@@ -241,6 +278,11 @@ Result Writer::setOutreach(const QString &who, const QString &text, const Actor 
         const Record *now = m_vault.byId(id);
         if (!now) {
             *reason = name + " is no longer in Kin";
+            return false;
+        }
+        if (!isOwner(actor.client) && maybeNo(now->outreach) && status != "not interested") {
+            *reason = "Outreach not saved: " + name + " is marked \"" + now->outreach + "\", and only you can change that, not " + actor.client
+                      + "; press g on their page in Kin, or run kin set-outreach in a terminal of your own.";
             return false;
         }
         PersonText *p = files.open(now->path, reason);
@@ -413,12 +455,24 @@ Result Writer::startMail(const QString &id, const QString &version, const QStrin
 
 Result Writer::endMail(const QString &id, const QString &messageId, const QString &outcome, const QString &why, bool settle,
                        const Actor &actor, QDate today) {
+    std::optional<Change> known;   // this very outcome, already in the journal
     if (outcome != "sent" && outcome != "not_sent" && outcome != "unsure")
         return {"error", {}, {}, "the outcome is sent, not_sent or unsure", {}, {}, {}};
     const QString because = why.isEmpty() ? QString() : " (" + cleanText(why, 300) + ")";
-    return commit(start("mail_" + outcome, actor, {}, {{"draft", id}, {"message_id", messageId}}), [&](Change &c, Files &files, QString *reason) {
+    const Result result = commit(start("mail_" + outcome, actor, {}, {{"draft", id}, {"message_id", messageId}}), [&](Change &c, Files &files, QString *reason) {
         Draft d;
         PersonText *p = openDraft(m_folder, files, id, &d, c, reason);
+        // Asked again because the answer got lost: it is recorded, so say so.
+        if (isOwner(actor.client) && (!p || d.messageId != messageId || d.state == "unsure")) {
+            for (const Change &old : m_journal.all()) {
+                if (old.op == c.op && old.status == "applied" && old.call["draft"].toString() == id && old.call["message_id"].toString() == messageId)
+                    known = old;
+            }
+            if (known) {
+                c.status = "error";   // so that nothing is written
+                return false;
+            }
+        }
         if (!p)
             return false;
         c.call["who"] = d.person;
@@ -469,4 +523,5 @@ Result Writer::endMail(const QString &id, const QString &messageId, const QStrin
         files.remove(d.path);
         return true;
     });
+    return known ? Result{"applied", known->id, known->echo, {}, {}, {}, {}} : result;
 }

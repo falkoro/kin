@@ -41,11 +41,17 @@ QVector<Draft> readDrafts(const QString &folder, QVector<Problem> *problems = nu
 
 QString plainBody(const QString &text);        // LF line ends, no blank lines around it
 bool isMailAddress(const QString &address);    // one plain ASCII address, nothing around it
+// Whether it holds something you wouldn't see on screen. `lines`: line breaks and tabs are fine.
+bool hiddenCharacters(const QString &text, bool lines = false);
 // Why it can't be mailed, in words, or "": first the mail itself, then who it goes to.
 QString contentProblem(const QString &to, const QString &subject, const QString &text);
 QString recipientProblem(const Vault &vault, const QString &person, const QString &to);
 
-// Sending is for the person at the keyboard: "cli" and "window". An agent goes
-// by a name of its own (claude-code, an MCP client, api).
+// Sending, and taking back a "not interested", is for the person at the
+// keyboard: "cli" and "window". An agent goes by a name of its own
+// (claude-code, an MCP client, api).
 bool isOwner(const QString &client);
+// The name a client gives itself, as it reads on screen, or `otherwise` when
+// that reads as the owner's: "cli", "Window", "cli on laptop".
+QString agentName(const QString &name, const QString &otherwise);
 QString onlyTheOwner(const QString &client);   // what `client` is told when it tries to send

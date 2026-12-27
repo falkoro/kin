@@ -369,6 +369,36 @@ class McpCase(Fixture):
         error, r = self.call(t, "set_outreach", who="Sanne", status="maybe")
         self.assertTrue(error)
 
+    def test_no_agent_passes_for_the_owner(self):
+        for claim in ("window", "cli", "Window", " CLI ", "cli on laptop", "window\u00a0on test", "c\u200bli", "win\U000e0041dow", "window-2"):
+            t = self.connect(client=claim)
+            error, made = self.call(t, "write_draft", who="Sanne", subject="Your quote", text="Hi Sanne")
+            self.assertFalse(error, made)
+            self.assertRegex(self.journal()[-1]["actor"], r"^mcp on \S+$", claim)
+        self.assertEqual({d["by"].split(" on ")[0] for d in self.call(t, "list_drafts")[1]["drafts"]}, {"mcp"})
+        # Nor does asking again under another name help.
+        t = self.connect(client="cline")
+        self.rpc(t, "initialize", {"clientInfo": {"name": "cli"}})
+        self.call(t, "set_outreach", who="Sanne", status="contacted")
+        self.assertTrue(self.journal()[-1]["actor"].startswith("mcp on "))
+
+    def test_only_the_owner_takes_back_not_interested(self):
+        t = self.connect(("--scope", "upkeep"))
+        error, no = self.call(t, "set_outreach", who="Sanne", status="not interested")
+        self.assertFalse(error, no)
+        for status in ("none", "to contact", "contacted", "replied"):
+            error, r = self.call(t, "set_outreach", who="Sanne", status=status)
+            self.assertTrue(error)
+            self.assertIn("only you can change that, not test-agent", r["reason"])
+        for args in ({}, {"change": no["change"], "restore_anyway": True}):
+            error, r = self.call(t, "undo", **args)
+            self.assertTrue(error)
+            self.assertIn("only you can do that", r["reason"])
+        self.assertFalse(self.call(t, "merge", keep="p-j4n5", gone="p-7f3k")[0])
+        self.assertIn("\noutreach: not interested\n", (self.folder / "people/jan-smit.md").read_text())
+        self.assertTrue(self.call(t, "undo")[0])
+        self.assertIn("\noutreach: not interested\n", (self.folder / "people/jan-smit.md").read_text())
+
     def test_refused_logged(self):
         t = self.connect(client="claude-code")
         error, data = self.call(t, "add_followup", who="Sanne", due="2026-12-01", text="Too late", source=SAID)

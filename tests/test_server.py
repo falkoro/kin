@@ -361,6 +361,11 @@ class ServerTests(Served):
         t = self.connect(client="fake-agent")
         self.call(t, "set_fact", who="Jan Smit", key="Bikes", value="yes", source=test_mcp.SAID)
         self.assertEqual(self.journal()[-1]["actor"], "fake-agent on laptop")
+        # The header is a claim. Only "cli" and "window" themselves are the owner's, never a look-alike.
+        for claim, name in (("cli", "cli"), ("window", "window"), ("CLI", "api"), ("Window", "api"), ("cli on laptop", "api"), ("window 2", "api"), ("codex", "codex")):
+            status, answer, _ = post(f"{self.base}/api/fact", {"person": "Jan Smit", "key": "Asked by", "value": claim}, self.token, {"Kin-Client": claim})
+            self.assertEqual(status, 200, answer)
+            self.assertEqual(self.journal()[-1]["actor"], name + " on laptop")
 
     def test_restart_rebuilds_index(self):
         self.api("log", {"person": "Jan Smit", "what": "Before the restart"})

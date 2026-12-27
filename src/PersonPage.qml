@@ -72,6 +72,7 @@ Item {
             spacing: 14
             Label {
                 objectName: "personName"
+                textFormat: Text.PlainText
                 text: page.p.name || ""
                 font.pixelSize: theme.textSize + 14
                 font.bold: true
@@ -81,6 +82,7 @@ Item {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignBaseline
+                textFormat: Text.PlainText
                 text: {
                     const kind = Words.kind(page.p.kind || "", backend.kinds, translator.language);
                     const label = kind.charAt(0).toUpperCase() + kind.slice(1);
@@ -499,6 +501,7 @@ Item {
             Label {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: qsTr("Merge someone into %1").arg(page.p.name || "")
                 font.bold: true
                 font.pixelSize: theme.textSize + 4
@@ -535,6 +538,7 @@ Item {
                     required property var modelData
                     required property int index
                     Layout.fillWidth: true
+                    textFormat: Text.PlainText
                     text: modelData.org && modelData.org.name ? qsTr("%1, %2").arg(modelData.name).arg(modelData.org.name) : modelData.name
                     color: index === merging.pick ? theme.bright : theme.text
                     font.bold: index === merging.pick
@@ -576,6 +580,7 @@ Item {
             Label {
                 horizontalAlignment: Text.AlignLeft
                 Layout.fillWidth: true
+                textFormat: Text.PlainText
                 text: qsTr("Forget %1?").arg(page.p.name || "")
                 font.bold: true
                 font.pixelSize: theme.textSize + 4
@@ -601,7 +606,8 @@ Item {
                 id: forgetName
                 objectName: "forgetName"
                 Layout.fillWidth: true
-                placeholderText: qsTr("Type %1 to confirm").arg(page.p.name || "")
+                // A placeholder has no textFormat, and a "<" could make it HTML.
+                placeholderText: qsTr("Type %1 to confirm").arg((page.p.name || "").replace(/</g, "‹"))
                 Material.roundedScale: theme.radius
                 onAccepted: {
                     if (text.trim() !== page.p.name)

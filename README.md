@@ -486,13 +486,14 @@ and they are no longer going quiet. Undo can't unsend a mail, and says so.
 
 - **It changed while you read.** Kin sends nothing and shows it again.
 - **It failed.** Kin says why; the draft stays.
-- **Kin isn't sure.** When the computer or the mail program stops halfway,
-  the draft is marked unsure and can't be sent again until you say what
-  happened. Look in your Sent folder, then press Shift+S or run `kin send`
-  again to answer. Some providers don't put mail sent this way in Sent; msmtp's
-  own log (`logfile`) also tells you.
+- **Kin isn't sure.** When the computer or the mail program stops halfway, or
+  the program ends with an error that doesn't rule out that the mail went, the
+  draft is marked unsure and can't be sent again until you say what happened.
+  Look in your Sent folder, then press Shift+S or run `kin send` again to
+  answer. Some providers don't put mail sent this way in Sent; msmtp's own log
+  (`logfile`) also tells you.
 - **Not interested.** Someone with that status can't be mailed until you change
-  it.
+  it. An agent may set it, but only you can take it back.
 
 ### What it doesn't do
 
@@ -503,10 +504,13 @@ and they are no longer going quiet. Undo can't unsend a mail, and says so.
 - No HTML, attachments, tracking pixels or open tracking.
 
 **The limit.** Agents have no way to send through Kin: no MCP tool, no HTTP
-command, no `--yes`, and `kin send` and the window refuse when an agent started
-them. But an agent that has a shell on your computer can run msmtp itself, or
-pretend to be you in a terminal. Kin can't stop that; what your agent may run
-is up to the agent's own permissions.
+command, no `--yes`. In a shell Kin recognises exactly two kinds of agent:
+Claude Code (it sets `CLAUDECODE=1`), and any program that sets `KIN_ACTOR` to a
+name other than `cli` or `window`. `kin send`, and a window they opened, refuse
+those, and they can't take back a "not interested". Any other agent with a
+terminal looks like you, and one that wants to can pretend to be you or run
+msmtp itself. Kin can't stop that; what your agent may run is up to the agent's
+own permissions.
 
 ## Privacy
 

@@ -1,6 +1,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -13,6 +14,8 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -1260,6 +1263,62 @@ private slots:
         QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
     }
 
+    void aDraftAnAgentChangedOpensAsItIsNow() {
+        Open o(true, true);
+        QVERIFY(o.start());
+        const QString id = o.board.draftTo("Sanne Bakker", "Your quote", "First");
+        auto *composer = o.root()->findChild<QObject *>("composer");
+        auto *text = o.root()->findChild<QObject *>("draftText");
+        o.key('b');
+        QTRY_VERIFY(o.w->find("draft0"));
+        o.key(Qt::Key_Right);
+        o.key(Qt::Key_Return);
+        QTRY_VERIFY(composer->property("opened").toBool());
+        QCOMPARE(text->property("text").toString(), QString("First"));
+        o.key(Qt::Key_Escape);
+        QTRY_VERIFY(!composer->property("visible").toBool());
+        Dispatch other({}, {}, o.board.folder, o.board.dir.path() + "/locks");
+        QCOMPARE(other.call("change-draft", {{"draft", id}, {"text", "Second"}}).json["status"].toString(), QString("applied"));
+        o.board.backend->refresh();
+        QTRY_COMPARE(o.board.backend->drafts()[0].toMap()["quoted"].toMap()["text"].toString(), QString("Second"));
+        o.key(Qt::Key_Return);
+        QTRY_VERIFY(composer->property("opened").toBool());
+        QCOMPARE(text->property("text").toString(), QString("Second"));
+        // What you typed yourself still survives Esc.
+        o.type("!");
+        const QString typed = text->property("text").toString();
+        QVERIFY(typed != "Second");
+        o.key(Qt::Key_Escape);
+        QTRY_VERIFY(!composer->property("visible").toBool());
+        o.key(Qt::Key_Return);
+        QTRY_VERIFY(composer->property("opened").toBool());
+        QCOMPARE(text->property("text").toString(), typed);
+    }
+
+    // A name is text: HTML in one is shown, and never fetches a picture.
+    void namesFetchNothing() {
+        QTcpServer web;
+        QVERIFY(web.listen(QHostAddress::LocalHost));
+        int fetched = 0;
+        connect(&web, &QTcpServer::newConnection, [&] { ++fetched; web.nextPendingConnection()->close(); });
+        Open o;
+        QVERIFY(o.start());
+        const QString name = QString("<img src='http://127.0.0.1:%1/a.png'>").arg(web.serverPort());
+        Dispatch other({}, {}, o.board.folder, o.board.dir.path() + "/locks");
+        QCOMPARE(other.call("new", {{"name", name}, {"emails", QJsonArray{"h@x.example"}}, {"yes", true}}).json["status"].toString(), QString("applied"));
+        QCOMPARE(other.call("draft", {{"person", "h@x.example"}, {"subject", "s"}, {"text", "t"}}).json["status"].toString(), QString("applied"));
+        QCOMPARE(other.call("set-outreach", {{"person", "h@x.example"}, {"status", "not interested"}}).json["status"].toString(), QString("applied"));
+        o.board.backend->refresh();
+        QTRY_VERIFY(o.board.backend->drafts().value(0).toMap()["problem"].toString().contains(name));
+        for (const char page : {'t', 'b', 'c', 'p'}) {
+            o.key(page);
+            QTest::qWait(400);
+        }
+        o.board.backend->openPerson(o.board.id(name));
+        QTest::qWait(400);
+        QCOMPARE(fetched, 0);
+    }
+
     void unsureAsksYou() {
         Open o(true, true);
         QVERIFY(o.start());
@@ -1345,6 +1404,15 @@ private slots:
             QVERIFY(board.backend->cantSend().startsWith("only you can send"));
             QCOMPARE(tries(board), 0);
             QCOMPARE(board.backend->drafts().size(), 1);
+            // Nor does it take back a "not interested", by setting another status or by undo.
+            const auto no = [&] { return board.file("people/sanne-bakker.md").contains("\noutreach: not interested\n"); };
+            board.backend->setOutreach(board.id("Sanne Bakker"), "not interested");
+            QTRY_VERIFY(no());
+            board.backend->setOutreach(board.id("Sanne Bakker"), "contacted");
+            QTRY_VERIFY2(board.backend->notice().contains("only you can change that"), qPrintable(board.backend->notice()));
+            board.backend->undoLast();
+            QTRY_VERIFY2(board.backend->notice().contains("only you can do that"), qPrintable(board.backend->notice()));
+            QVERIFY(no());
         }
         // Keys pressed by the screenshot script, main.cpp's look mode.
         Board board(true, true);

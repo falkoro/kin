@@ -237,6 +237,7 @@ Item {
                                         Label {
                                             width: parent.width - 15
                                             horizontalAlignment: Text.AlignLeft
+                                            textFormat: Text.PlainText
                                             text: card.modelData.state === "sending" ? qsTr("being sent")
                                                   : card.modelData.state === "unsure" ? qsTr("not sure it was sent")
                                                   : card.modelData.problem

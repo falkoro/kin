@@ -333,6 +333,7 @@ ColumnLayout {
                 Label {
                     visible: block.wide
                     Layout.preferredWidth: 150
+                    textFormat: Text.PlainText
                     text: modelData.name || ""
                     color: modelData.kind === "refused" ? theme.secondary : theme.bright
                     font.pixelSize: theme.textSize + 2

@@ -19,7 +19,8 @@ Popup {
         composer.person = person;
         composer.draft = draft;
         composer.problem = "";
-        const key = draft ? draft.id : person.id;
+        // A draft that changed since, by an agent or elsewhere, is shown as it is now.
+        const key = draft ? draft.id + draft.version : person.id;
         const again = kept === key;
         kept = key;
         address.model = addresses;

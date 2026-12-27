@@ -13,7 +13,7 @@ struct Mail {
 };
 
 // "Name <me@example.com>" or a bare address; false when it isn't one, or when
-// the name has a line break or another control character.
+// the name has a line break or another hidden character.
 bool parseFrom(const QString &from, QString *name, QString *address);
 QString newMessageId(const QString &from, const QDateTime &at);   // <kin.20261214091203.…@example.com>
 

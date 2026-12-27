@@ -10,6 +10,7 @@
 
 #include "dates.h"
 #include "journal.h"
+#include "outbound.h"
 #include "settings.h"
 
 namespace {
@@ -90,7 +91,7 @@ const QVector<Tool> &toolTable() {
          {{"status", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(outreachStatuses())}}}}, {}, true, false, false},
         {"set_outreach", "set-outreach",
          "Set where someone stands in outreach. Recording a \"mail in\" already moves contacted to replied. "
-         "Take someone off not interested only when the user says so.",
+         "You may mark someone not interested, but only the user can take that back, in Kin's window or their own terminal.",
          {{"who", str("a name, email or id")},
           {"status", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(outreachStatuses() + QStringList{"none"})}}}},
          {"who", "status"}, false, false, false},
@@ -165,7 +166,7 @@ std::optional<QJsonValue> McpSession::handle(const QJsonValue &message) {
         const QString asked = params["protocolVersion"].toString();
         const QString name = params["clientInfo"].toObject()["name"].toString().trimmed();
         if (!name.isEmpty())
-            m_client = name.left(60);
+            m_client = agentName(name, "mcp");   // an agent never passes for you
         return rpcResult(id, QJsonObject{{"protocolVersion", protocolVersions.contains(asked) ? asked : "2025-06-18"},
                                          {"capabilities", QJsonObject{{"tools", QJsonObject{}}}},
                                          {"serverInfo", QJsonObject{{"name", "kin"}, {"version", KIN_VERSION}}},

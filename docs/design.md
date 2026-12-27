@@ -166,6 +166,11 @@ Sending a mail moves "to contact" to "contacted". Recording a "mail in" moves
 edits of the same change, so undoing it takes the status back too. A status Kin
 can't read is reported by `kin lint` and blocks mailing, since it may be a no.
 
+Only you take back a "not interested", or a status Kin can't read: an agent may
+set the first, but its `set-outreach`, its `undo` and its `merge` leave both
+standing, also in a window that an agent opened. (A `forget` still removes
+everything about someone, their "no" too.)
+
 **Drafts.** A draft is a file, `drafts/<id>.md`:
 
 ```markdown
@@ -182,10 +187,17 @@ Hi Sanne, …
 ```
 
 The address must be one that person has in Kin, and plain enough that it can't
-be read as an option, a second address or a comment. The subject and the text
-can't hold line breaks (in the subject), control characters or marks that turn
-the writing direction around, because what you confirm must be what goes. A new
-draft to someone who is not interested is refused. An id is never used twice.
+be read as an option, a second address or a comment. A new draft to someone who
+is not interested is refused. An id is never used twice.
+
+What you confirm must be what goes, so the subject, the text and the sender's
+name can't hold what you wouldn't see: a line break in the subject, control and
+format characters, marks that turn the writing direction around, fillers, and
+tags (except the region of a flag such as Scotland's). Joiners and single
+direction marks stay, since Persian, Arabic, Hebrew and emoji need them, but
+never more than two unseen characters in a row and never two variation selectors.
+Spread one by one between the letters those can still carry something you don't
+see; Kin doesn't catch that.
 
 **Sending** happens on the computer where you confirm, also with a server:
 
@@ -205,9 +217,17 @@ draft to someone who is not interested is refused. An id is never used twice.
 | The mail program | The draft |
 |---|---|
 | exits 0 | gone; the mail is on the Timeline |
-| can't be started, or exits with another code | stays; Kin says why |
-| exits 74 or 76, is killed, or takes over 2 minutes | unsure |
+| can't be started, or exits 64-69, 77, 78, 126 or 127 | stays; Kin says why |
+| is `msmtp` and exits with any other code but 74 and 76 | stays; Kin says why |
+| exits with any other code, is killed, or takes over 2 minutes | unsure |
 | never reports back (a crash, a power cut) | unsure after 5 minutes |
+
+The codes are those of `sysexits.h`. 74 (input/output) and 76 (protocol) can come
+after the server had the mail. msmtp's other errors all come before that; its 75
+means it couldn't connect. sendmail's 75 means it queued the mail, and ssmtp or a
+script may exit 1 for anything, so there only the codes that rule out a sent mail
+count. Kin goes by the program's file name: msmtp started under another name, or
+by a script, is any other program.
 
 An unsure draft can't be sent, changed or dropped until you say what happened.
 Kin never decides that by itself, since a wrong guess sends a mail twice.
@@ -215,16 +235,24 @@ Kin never decides that by itself, since a wrong guess sends a mail twice.
 **Undo.** A sent mail can't be unsent, so its change can't be undone, and undoing
 the draft's own change doesn't bring it back. **Merge** moves drafts along and
 keeps the status that is furthest; a "not interested" on either side stays.
-**Forget** removes the drafts, and the sent text with the rest of the journal.
+**Forget** removes every file in `drafts/` that names them, also a copy Kin
+doesn't load, and the sent text with the rest of the journal. It says which files
+there it can't tell about.
 A sent text is kept only in the journal, in the change that wrote the draft.
 
 **Who may send.** `kin send` wants a real terminal on both sides, takes no flags,
-and refuses an agent (`CLAUDECODE` or `KIN_ACTOR` in its environment). The window
-refuses when an agent started it, and when `OMARCHY_LOOK_KEYS` presses its keys.
+and refuses an agent it recognises: `CLAUDECODE=1` in its environment, or a
+`KIN_ACTOR` other than `cli` or `window`. The window refuses when one of those
+started it, and when `OMARCHY_LOOK_KEYS` presses its keys.
 There is no MCP tool. Over HTTP there is no command that sends, only the two that
 keep the books, and those refuse any client but the command line and the window.
+An MCP client never goes by the owner's names: one that calls itself `cli` or
+`window`, in any spelling, is written down as `mcp`. Over HTTP the `Kin-Client`
+header is what the window and the command line use, so there exactly `cli` or
+`window` counts as you, and anything that only looks like it becomes `api`.
 That stops mistakes, not malice: whoever holds a device token can write false
-books, and an agent with your shell can run your mail program itself.
+books in your name, and an agent with your shell can run your mail program
+itself.
 
 Kin doesn't read mail. It has no inbox, no tracking and no way to send to more
 than one person at a time.

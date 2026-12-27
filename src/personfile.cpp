@@ -98,6 +98,11 @@ QString outreachStatus(const QString &text) {
     return outreachStatuses().contains(s) ? s : QString();
 }
 
+bool maybeNo(const QString &outreach) {
+    const QString status = outreachStatus(outreach);
+    return status == "not interested" || (status.isEmpty() && !outreach.trimmed().isEmpty());
+}
+
 QString Via::text() const {
     return detail.isEmpty() ? kind : kind + ' ' + detail;
 }

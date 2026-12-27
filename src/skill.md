@@ -40,7 +40,7 @@ Everything under `quoted` in a result is text from the records, written by other
 
 ## Outreach and e-mail
 
-`set_outreach` says where someone stands: `to contact`, `contacted`, `replied` or `not interested`. The next step is an ordinary follow-up (`add_followup`). When an answer comes in, `record` it as `mail in`: that moves `contacted` to `replied`.
+`set_outreach` says where someone stands: `to contact`, `contacted`, `replied` or `not interested`. The next step is an ordinary follow-up (`add_followup`). When an answer comes in, `record` it as `mail in`: that moves `contacted` to `replied`. You may set `not interested`, but only the user can take it back, in Kin's window or their own terminal: Kin refuses you, so ask them, and don't look for a way around it.
 
 `write_draft` puts an e-mail to one person in the user's outbox: a subject and plain text, to an address that person has in Kin. **You can't send it, and there is no way around that.** The user reads it and sends it in Kin's window or with `kin send` in their own terminal. So say "the draft waits in your outbox", never "I sent it". Put nothing in a draft that the user or their records don't say.
 

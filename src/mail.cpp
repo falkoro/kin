@@ -1,5 +1,6 @@
 #include "mail.h"
 
+#include <QFileInfo>
 #include <QJsonObject>
 #include <QProcess>
 #include <QRandomGenerator>
@@ -76,6 +77,17 @@ QByteArray quotedPrintable(const QByteArray &text) {
 
 struct Outcome { QString status, why; };   // sent, not_sent, unsure
 
+// Whether an exit code (sysexits.h) says for certain that the mail wasn't
+// accepted. An input/output (74) or protocol (76) error can come after the
+// server had it. msmtp's other codes all come before that. sendmail's 75 means
+// "queued", and ssmtp or a script may exit 1 for anything, so of any other
+// program only the codes that can't mean that count.
+bool surelyNotSent(const QString &program, int code) {
+    if (code == 74 || code == 76)
+        return false;
+    return QFileInfo(program).fileName() == "msmtp" || (code >= 64 && code <= 69) || code == 77 || code == 78 || code == 126 || code == 127;
+}
+
 // Runs the mail program once, with the recipient as its one argument after
 // -i, and the message on stdin. No shell is involved.
 Outcome hand(const QString &command, const QString &to, const QByteArray &message) {
@@ -105,9 +117,7 @@ Outcome hand(const QString &command, const QString &to, const QByteArray &messag
     if (p.exitCode() == 0)
         return {"sent", {}};
     const QString why = QString("%1 stopped with exit code %2").arg(program).arg(p.exitCode()) + (said.isEmpty() ? QString() : ": " + said);
-    // sysexits: an input/output (74) or protocol (76) error can come after the
-    // server had the mail. Any other failure means it was not accepted.
-    return {p.exitCode() == 74 || p.exitCode() == 76 ? "unsure" : "not_sent", why};
+    return {surelyNotSent(program, p.exitCode()) ? "not_sent" : "unsure", why};
 }
 
 CommandResult answer(const QString &status, const QString &reason, const QJsonObject &draft) {
@@ -124,10 +134,7 @@ bool parseFrom(const QString &from, QString *name, QString *address) {
     *address = m.hasMatch() ? m.captured(2).trimmed() : text;
     if (name->size() >= 2 && name->startsWith('"') && name->endsWith('"'))
         *name = name->mid(1, name->size() - 2).replace("\\\"", "\"").replace("\\\\", "\\");
-    const bool clean = name->isValidUtf16() && name->size() <= 200 && std::none_of(name->begin(), name->end(), [](const QChar c) {
-        return c.category() == QChar::Other_Control || c.unicode() == 0x2028 || c.unicode() == 0x2029;
-    });
-    return clean && isMailAddress(*address);
+    return name->size() <= 200 && !hiddenCharacters(*name) && isMailAddress(*address);
 }
 
 QString newMessageId(const QString &from, const QDateTime &at) {

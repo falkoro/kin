@@ -31,6 +31,7 @@ bool isTwoWay(const QString &type);
 // replied, not interested. In that order, which is also how they progress.
 const QStringList &outreachStatuses();
 QString outreachStatus(const QString &text);   // "Not-interested" → "not interested"; "" when it isn't one
+bool maybeNo(const QString &outreach);         // not interested, or a status Kin can't read, which may be a no
 
 // A person's (or an org's) file as lines. Every patch changes or adds exactly
 // the lines it means to and returns them as an Edit; everything else, front

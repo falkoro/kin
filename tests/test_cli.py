@@ -985,6 +985,27 @@ class OutboundCase:
         self.assertNotIn("mail out", self.sanne())
         self.assertEqual(len(self.sent()), 1)
 
+    def test_what_an_exit_code_says(self):
+        """msmtp fails before the server has the mail, except with 74 and 76.
+        sendmail exits 75 when it queued the mail, and others 1 for anything."""
+        def ends(codes):
+            states = {}
+            for code in codes:
+                self.mode(str(code))
+                draft = self.draft(f"Exit {code}")
+                said = self.send(draft)[1]
+                states[code] = next(d["state"] for d in self.outbox() if d["id"] == draft)
+                self.assertIn("isn't sure" if states[code] == "unsure" else "still in the outbox", said)
+            return states
+        certain = (64, 69, 77, 78, 126, 127)
+        unsure = (1, 2, 70, 71, 73, 74, 75, 76, 255)
+        self.assertEqual(ends(certain + unsure), {**dict.fromkeys(certain, "draft"), **dict.fromkeys(unsure, "unsure")})
+        msmtp = self.home / "msmtp"
+        msmtp.write_text(f'#!/bin/sh\nexec {self.fake} "$@"\n')
+        msmtp.chmod(0o755)
+        self.settings(f'[mail]\nfrom = "noor@mail.example"\ncommand = "{msmtp} -a example"\n')
+        self.assertEqual(ends((1, 69, 74, 75, 76, 78)), {1: "draft", 69: "draft", 74: "unsure", 75: "draft", 76: "unsure", 78: "draft"})
+
     def test_no_shell(self):
         self.settings(f"[mail]\nfrom = \"noor@mail.example\"\ncommand = '{self.fake} \"a b\" $(touch {self.mail}/pwned) ; true'\n")
         self.assertEqual(self.send(self.draft())[0], 0)
@@ -1008,6 +1029,11 @@ class OutboundCase:
         (self.folder / "people/s-bakker.md").write_text(person("id: p-sb22\nname: S. Bakker\nemails:\n  - Sanne@acme.example"))
         self.assertIn("also Sanne Bakker's", self.refused("draft", "p-sb22", "--subject", "Again", "Hi"))
         self.assertEqual(self.sent(), [])
+        # Only you take it back, not an agent's shell.
+        for env in ({"CLAUDECODE": "1"}, {"KIN_ACTOR": "some-agent"}):
+            saved, self.env = self.env, {**self.env, **env}
+            self.assertIn("only you can change that", self.refused("set-outreach", "Sanne", "contacted"))
+            self.env = saved
         self.ok("set-outreach", "Sanne", "contacted")
         self.assertEqual(self.send(draft)[0], 0)
         self.assertEqual(len(self.sent()), 1)

@@ -216,7 +216,17 @@ void Backend::setQuery(const QString &query) {
 }
 
 void Backend::run(const QString &name, const QJsonObject &args, std::function<void(const CommandResult &)> after) {
-    act(name.isEmpty() ? std::function<CommandResult()>() : [this, name, args] { return m_dispatch->call(name, args); }, after);
+    act(name.isEmpty() ? std::function<CommandResult()>() : [this, name, args, opener = m_openedBy] {
+        // In a window that an agent opened, these are the agent's: it can't take back a "not interested".
+        const Actor window = m_dispatch->actor();
+        if (Actor agent = window; !isOwner(opener) && (name == "set-outreach" || name == "undo")) {
+            agent.client = opener;
+            m_dispatch->setActor(agent);
+        }
+        const CommandResult r = m_dispatch->call(name, args);
+        m_dispatch->setActor(window);
+        return r;
+    }, after);
 }
 
 void Backend::act(std::function<CommandResult()> action, std::function<void(const CommandResult &)> after) {
