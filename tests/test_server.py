@@ -2,6 +2,8 @@
 case reruns here over /mcp. Every person here is made up; addresses use
 .example."""
 
+import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -184,6 +186,92 @@ class OutboundServed(test_cli.OutboundCase, test_cli.Base):
         self.assertEqual(len(self.sent()), 1)
 
 
+UI, CARD = "io.modelcontextprotocol/ui", "text/html;profile=mcp-app"
+
+
+class CardTests(Served):
+    """The read-only card for a client with MCP Apps: what it is told, the
+    page it reads and the data that comes with a result."""
+
+    def host(self, capabilities={"extensions": {UI: {"mimeTypes": [CARD]}}}, query="?scope=upkeep"):
+        t = Http(self.base, self.token, query)
+        t.initialize = self.rpc(t, "initialize", {"protocolVersion": "2025-06-18", "capabilities": capabilities,
+                                                  "clientInfo": {"name": "grok-bot", "version": "1"}})["result"]
+        return t
+
+    def tools(self, t):
+        return {x["name"]: x for x in self.rpc(t, "tools/list")["result"]["tools"]}
+
+    def test_only_a_client_with_cards_sees_them(self):
+        for t in (self.host({}), self.host({"extensions": {UI: {"mimeTypes": ["text/html"]}}}), self.host({"extensions": {UI: {}}})):
+            self.assertEqual(t.initialize["capabilities"], {"tools": {}})
+            tools = self.tools(t)
+            self.assertNotIn("show_draft", tools)
+            self.assertFalse([x for x in tools.values() if "_meta" in x])
+            for method in ("resources/list", "resources/read"):
+                self.assertEqual(self.rpc(t, method, {"uri": "ui://kin/mail.html"})["error"]["code"], -32601)
+            r = self.rpc(t, "tools/call", {"name": "write_draft", "arguments": {"who": "Sanne", "subject": "s", "text": "t"}})["result"]
+            self.assertNotIn("_meta", r)
+        for t in (self.host(), self.host({}, "?cards=1")):
+            self.assertIn("resources", t.initialize["capabilities"])
+            self.assertIn(UI, t.initialize["capabilities"]["extensions"])
+            with_card = {n: x["_meta"]["ui"] for n, x in self.tools(t).items() if "_meta" in x}
+            self.assertEqual(set(with_card), {"write_draft", "change_draft", "show_draft", "preview_signature"})
+            for ui in with_card.values():
+                self.assertEqual(ui, {"resourceUri": "ui://kin/mail.html", "visibility": ["model"]})   # the card can't call a tool
+
+    def test_the_page(self):
+        t = self.host()
+        one, = self.rpc(t, "resources/list")["result"]["resources"]
+        page, = self.rpc(t, "resources/read", {"uri": one["uri"]})["result"]["contents"]
+        self.assertEqual((page["uri"], page["mimeType"]), ("ui://kin/mail.html", CARD))
+        self.assertEqual(page["_meta"]["ui"]["csp"], {})   # nothing from anywhere
+        text = page["text"]
+        script = re.search(r"<script>(.*?)</script>", text, re.S).group(1)
+        policy = re.search(r'Content-Security-Policy" content="([^"]*)"', text).group(1)
+        self.assertIn("default-src 'none'", policy)
+        self.assertIn("script-src 'sha256-" + base64.b64encode(hashlib.sha256(script.encode()).digest()).decode() + "'", policy)
+        self.assertNotIn("script-src 'unsafe-inline'", policy)
+        for never in ("tools/call", "ui/message", "ui/open-link", "ui/update-model-context", "innerHTML", "eval(", "fetch(", "<button", "<form", "<input", "onclick"):
+            self.assertNotIn(never, text, never)
+        self.assertFalse(re.findall(r"(?:src|href)=", text))
+        self.assertIn("Waiting in your outbox. Send it in Kin.", text)
+        self.assertEqual(self.rpc(t, "resources/read", {"uri": "ui://kin/other"})["error"]["code"], -32002)
+        self.assertEqual(self.rpc(t, "resources/read", {"uri": "file:///etc/passwd"})["error"]["code"], -32002)
+
+    def test_what_the_card_gets(self):
+        t = self.host()
+        def call(name, **args):
+            return self.rpc(t, "tools/call", {"name": name, "arguments": args})["result"]
+        call("add_signature_image", id="logo", data=base64.b64encode((test_mcp.FIXTURES / "logo.png").read_bytes()).decode())
+        call("set_signature", signature={"details": {"name": "Noor", "image": "logo"}})
+        made = call("write_draft", who="Sanne", subject="<img src=x onerror=1>", text="Hi <script>alert(1)</script>")
+        card = made["_meta"]["kin/card"]
+        self.assertEqual((card["draft"]["id"], card["draft"]["to"], card["draft"]["state"]), (made["structuredContent"]["draft"], "sanne@acme.example", "draft"))
+        self.assertTrue(card["draft"]["by"].startswith("grok-bot on "))
+        self.assertIn("&lt;script&gt;", card["html"])
+        self.assertNotIn("<script", card["html"])
+        self.assertIn("data:image/png;base64,", card["html"])
+        self.assertNotIn("base64", made["content"][0]["text"])   # the model doesn't pay for the pictures
+        id = card["draft"]["id"]
+        self.assertIn("Shorter", call("change_draft", draft=id, text="Shorter")["_meta"]["kin/card"]["plain"])
+        self.assertEqual(call("show_draft", draft=id)["_meta"]["kin/card"]["draft"]["id"], id)
+        self.assertTrue(call("show_draft", draft="d-none")["isError"])
+        self.assertEqual(card["alts"], [{"image": "logo", "text": "Noor"}])
+        path = self.folder / "signature.json"
+        whole = path.read_text()
+        path.write_text("{")   # the draft is written all the same, and the card says why it is empty
+        broken = call("write_draft", who="Sanne", subject="s", text="t")
+        self.assertFalse(broken["isError"])
+        self.assertIn("signature.json", broken["_meta"]["kin/card"]["reason"])
+        path.write_text(whole)
+        tried = call("preview_signature", signature={"details": {"name": "Someone"}})["_meta"]["kin/card"]
+        self.assertNotIn("changed", tried)
+        self.assertNotIn("draft", tried)
+        self.assertNotIn("_meta", call("write_draft", who="Nobody", subject="s", text="t"))
+        self.assertNotIn("mail out", (self.folder / "people/sanne-bakker.md").read_text())
+
+
 def normal(value):
     """Ids and times made at the moment, replaced so two runs compare."""
     text = json.dumps(value, sort_keys=True)
@@ -247,6 +335,12 @@ class ServerTests(Served):
             (["new", "Ingrid Holm", "--kind", "friend"], "new", {"name": "Ingrid Holm", "kind": "friend"}),
             (["seen"], "seen", {}), (["undo"], "undo", {}), (["show", "nobody at all"], "show", {"person": "nobody at all"}),
             (["merge", "p-j4n5", "p-jdv1"], "merge", {"keep": "p-j4n5", "gone": "p-jdv1"}),
+            (["signature"], "signature", {}), (["signature", "set", "--name", "Noor"], "set-signature", {"signature": {"details": {"name": "Noor"}}}),
+            (["signature", "image", "dot", str(test_mcp.FIXTURES / "dot.gif")], "add-signature-image",
+             {"id": "dot", "data": base64.b64encode((test_mcp.FIXTURES / "dot.gif").read_bytes()).decode()}),
+            (["signature", "set", "{}"], "set-signature", {"signature": {}}), (["signature"], "signature", {}),
+            (["signature", "preview", '{"details": {"name": "x"}}'], "preview-signature", {"signature": {"details": {"name": "x"}}, "embed_images": True}),
+            (["signature", "remove-image", "dot"], "remove-signature-image", {"id": "dot"}), (["signature", "reset"], "reset-signature", {}),
             (["lint"], "lint", {}), (["changes", "--limit", "3"], "changes", {"limit": 3}),
         ]
         for cli, name, body in steps:

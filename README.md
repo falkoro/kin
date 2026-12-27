@@ -305,7 +305,7 @@ keyboard: Space gives it the keyboard, Esc takes it back.
 | `g` | Set where they stand in outreach |
 | ← → | Between the people and the outbox |
 | Enter | Open their page, or change the draft |
-| Shift+S | Read a draft as it will go; then Ctrl+Enter sends it |
+| Shift+S | Read a draft as it will go; then Ctrl+Enter sends it, `p` shows its plain version and `o` opens it in the browser |
 | Del | Drop the draft |
 
 ### Importing contacts
@@ -367,6 +367,8 @@ waiting for you, with its JSON on stdout. `kin --help` lists the arguments.
 | `kin forget <person> --yes` | Delete a person and their text in the journal; can't be undone (nightly backups keep them up to 30 more days) |
 | `kin lint [--fix]` | List problems in the files, and fix what is safe |
 | `kin send <draft>` | Send one draft, from a terminal, after you read it and type `send` |
+| `kin preview <draft>` | Open a draft in your browser as it would go, signature and pictures too |
+| `kin signature` | The signature under every mail; `set`, `image`, `remove-image`, `preview`, `reset` and `schema` change or check it (see [the guide](docs/signature.md)) |
 | `kin tell <sentence\|-> [--about P]` | The short form at once, anything else to the agent |
 | `kin jobs [run]` | The agent's jobs, or run the queued ones |
 | `kin private <person>` | The path of their private facts file |
@@ -383,7 +385,8 @@ waiting for you, with its JSON on stdout. `kin --help` lists the arguments.
 The server answers `POST /api/<command>` for every command from `today`
 through `lint` in the table above. The body is the command's arguments as
 JSON, and the answer is exactly what `kin <command> --json` prints. A refused or waiting write
-answers 422 with its JSON; a plain error answers 400.
+answers 422 with its JSON; a plain error answers 400. The signature's commands
+have names of their own there: see [the guide](docs/signature.md).
 
 ```sh
 curl -s https://kin.example/api/record \
@@ -414,14 +417,19 @@ With a server, it is an HTTP entry with this computer's token, which
 ```
 
 - **Read:** `find_person`, `get_person`, `list_due`, `list_going_quiet`,
-  `search`, `list_outreach`, `list_drafts`.
+  `search`, `list_outreach`, `list_drafts`, `get_signature`, `preview_signature`.
 - **Write:** `record`, `add_followup`, `complete_followup`, `set_fact`,
-  `create_person`, `set_outreach`, `write_draft`, `change_draft`, `drop_draft`.
-  No tool sends.
+  `create_person`, `set_outreach`, `write_draft`, `change_draft`, `drop_draft`,
+  `set_signature`, `add_signature_image`, `remove_signature_image`,
+  `reset_signature`. No tool sends.
 - **Upkeep:** `undo`, `merge` and `forget` appear only with
   `kin mcp --scope upkeep` or `/mcp?scope=upkeep`. This is a guard rail
   against a sweeping change by mistake, not a permission: any valid token can
   ask for it.
+
+A client that shows MCP Apps cards, such as Grok Bot, gets one with a draft: the
+whole mail as it would go, read-only, with no way to send it. See
+[The card](docs/signature.md#the-card).
 
 Free text in results is marked as quoted data, since Kin holds text other
 people wrote.
@@ -630,15 +638,20 @@ app no more mailboxes than you send from.
 1. Someone writes a draft: `w` in the window, `kin draft`, or an agent. It goes
    to one address that person has in Kin.
 2. Press `b` for Outreach, → for the outbox, and Shift+S on a draft. Kin shows
-   the sender, the recipient, the subject and the whole text.
+   the sender, the recipient, the subject and the mail as its receiver gets it,
+   with your signature and its pictures. Under it are the things a picture or a
+   link doesn't say itself: where each link goes, and the words that stand in for
+   a picture.
 3. Ctrl+Enter sends exactly that. In a terminal, `kin send <draft>` shows the
-   same and waits until you type `send`.
+   plain version and those same things, and waits until you type `send`. It can't
+   show a picture, nor whether one is damaged; `kin preview <draft>` shows them.
 
 After that the draft is gone from the outbox, the Timeline has a "mail out" line
 with the subject and the mail's Message-ID, someone "to contact" is "contacted",
 and they are no longer going quiet. Undo can't unsend a mail, and says so.
 
-- **It changed while you read.** Kin sends nothing and shows it again.
+- **It changed while you read**, the draft or your signature. Kin sends nothing
+  and shows it again.
 - **It failed.** Kin says why; the draft stays.
 - **Kin isn't sure.** When the computer or the mail program stops halfway, or
   the program ends with an error that doesn't rule out that the mail went, the
@@ -650,13 +663,33 @@ and they are no longer going quiet. Undo can't unsend a mail, and says so.
 - **Not interested.** Someone with that status can't be mailed until you change
   it. An agent may set it, but only you can take it back.
 
+### Your signature
+
+One signature goes under every mail, with pictures if you like, the same on every
+computer. Only a name is needed; Kin makes it look right:
+
+```sh
+kin signature image portrait ./me.jpg
+kin signature set --name "Robin Example" --role "Projects" --phone "+31 20 555 01 23" --image portrait
+kin signature preview
+```
+
+You can also ask your agent. It may change the signature, but not in silence:
+every change is in Changes under its author's name, can be undone, and the send
+dialog says who changed it last. For colours, columns, a logo or another order,
+and for building an editor on top, see [the guide](docs/signature.md).
+
+Every mail goes out in two versions, plain text and HTML that Kin makes from the
+same text. Drafts stay plain text; nobody can put HTML in one.
+
 ### What it doesn't do
 
 - **Kin does not read mail.** An answer counts once it is recorded: tell Kin or
   your agent ("mail in from Sanne, she likes it"), and "contacted" becomes
   "replied".
 - No sending to several people, sequences, scheduled mail, cc or bcc.
-- No HTML, attachments, tracking pixels or open tracking.
+- No attachments, no HTML of your own, no tracking pixels or open tracking, and
+  nothing in a mail that loads from the web.
 
 **The limit.** Agents have no way to send through Kin: no MCP tool, no HTTP
 command, no `--yes`. In a shell Kin recognises exactly two kinds of agent:
@@ -729,7 +762,8 @@ Kin and agents never write below this heading.
   id (`^k-…`), so it can be traced and undone. Kin changes only the lines it
   means to; your own formatting survives.
 - `outreach: to contact` in the front matter is where someone stands. Drafts
-  live in `Kin/drafts/`, one file each. Folders without either need nothing.
+  live in `Kin/drafts/`, one file each. The signature is `Kin/signature.json`,
+  with its pictures in `Kin/signature/`. Folders without these need nothing.
 - Orgs live in `Kin/orgs/`, the journal in `Kin/.kin/`, and the kinds of
   people in `Kin/kin.toml`.
 

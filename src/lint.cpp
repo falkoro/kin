@@ -1,6 +1,7 @@
 #include "lint.h"
 
 #include "outbound.h"
+#include "signature.h"
 
 #include <QFile>
 
@@ -178,5 +179,9 @@ LintReport lint(Writer &writer, bool fix, const Actor &actor) {
     }
     for (const Finding &f : found)
         report.problems << f.problem;
+    QString signature;
+    Signature::read(writer.folder(), &signature);
+    if (!signature.isEmpty())
+        report.problems << Problem{signaturePath(), 0, signature};
     return report;
 }

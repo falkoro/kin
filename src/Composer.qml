@@ -14,6 +14,7 @@ Popup {
     // What was typed stays until it is saved, so Esc loses nothing.
     property string kept
     readonly property var addresses: person.emails || []
+    readonly property var signature: opened ? backend.mailLooks("", backend.signature) : ({ html: "", signed: false })
 
     function write(person, draft) {
         composer.person = person;
@@ -39,7 +40,7 @@ Popup {
 
     anchors.centerIn: Overlay.overlay
     width: Math.min(720, win.width - 80)
-    height: Math.min(560, win.height - 60)
+    height: Math.min(own.visible ? 720 : 560, win.height - 60)
     modal: true
     focus: true
     padding: 24
@@ -113,6 +114,29 @@ Popup {
                 KeyNavigation.priority: KeyNavigation.BeforeItem
                 KeyNavigation.tab: subject
                 KeyNavigation.backtab: subject
+            }
+        }
+        ColumnLayout {
+            id: own
+            visible: composer.signature.signed
+            Layout.fillWidth: true
+            spacing: 6
+            Label {
+                horizontalAlignment: Text.AlignLeft
+                Layout.fillWidth: true
+                text: qsTr("Your signature comes under it by itself:")
+                color: theme.secondary
+                font.pixelSize: theme.textSize + 1
+                wrapMode: Text.Wrap
+            }
+            Flickable {
+                Layout.fillWidth: true
+                implicitHeight: Math.min(190, paper.implicitHeight)
+                contentHeight: paper.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                MailPaper { id: paper; objectName: "draftSignature"; width: parent.width; html: composer.signature.html }
             }
         }
         Label {

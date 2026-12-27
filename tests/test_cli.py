@@ -1,10 +1,12 @@
 """The command line, driven the way an agent drives it: no display, --json,
 exit codes, stderr. Every person here is made up; addresses use .example."""
 
+import base64
 import concurrent.futures
 import datetime
 import email
 import email.policy
+import html.parser
 import json
 import os
 import pathlib
@@ -623,6 +625,43 @@ class Terminal:
         return code, self.seen[start:]
 
 
+FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures/signature"
+
+
+class Page(html.parser.HTMLParser):
+    """The HTML of a mail as a mail program finds it: its words, links and
+    pictures. It fails on anything that could run, load or send something."""
+
+    def __init__(self, source):
+        super().__init__()
+        self.text, self.links, self.images, self.style = "", [], [], False
+        self.feed(source)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        assert tag in {"html", "head", "meta", "style", "body", "div", "p", "br", "a", "table", "tr", "td", "span", "img"}, tag
+        assert not [k for k in a if k.startswith("on") or k in ("srcset", "background", "http-equiv")], a
+        assert "url(" not in a.get("style", "") and "<" not in a.get("style", ""), a
+        self.style = tag == "style"
+        if tag == "a":
+            assert re.match(r"(https?://|mailto:|tel:)", a["href"], re.I), a
+            self.links.append(a["href"])
+        if tag == "img":
+            assert re.match(r"(cid:|data:image/(png|jpeg|gif);base64,)", a["src"]) and "alt" in a, a
+            self.images.append(a["src"])
+        self.text += "\n" if tag in ("br", "p", "td") else ""
+
+    def handle_endtag(self, tag):
+        self.style = False
+
+    def handle_data(self, data):
+        if self.style:
+            assert "url(" not in data and "@import" not in data, data
+        else:
+            self.text += data
+
+
 class OutboundCase:
     """Outreach, drafts and sending. Runs on a local folder here and through a
     server in test_server.py. The mail program is tests/fake_sendmail.py, so
@@ -824,13 +863,16 @@ class OutboundCase:
         self.assertNotIn(b"\nFrom ", raw)
         mail = email.message_from_bytes(raw, policy=email.policy.default)
         self.assertEqual(mail.defects, [])
-        self.assertEqual(set(mail.keys()), {"From", "To", "Subject", "Date", "Message-ID", "MIME-Version", "Content-Type", "Content-Transfer-Encoding"})
-        self.assertEqual(len(mail.keys()), 8)
+        self.assertEqual(set(mail.keys()), {"From", "To", "Subject", "Date", "Message-ID", "MIME-Version", "Content-Type"})
+        self.assertEqual(len(mail.keys()), 7)
         self.assertEqual(mail["To"], "sanne@acme.example")
         self.assertEqual(mail["Subject"], subject)
         self.assertEqual((mail["From"].addresses[0].display_name, mail["From"].addresses[0].addr_spec), ("Noor Exämple", "noor@mail.example"))
-        self.assertEqual(mail.get_content().rstrip("\n"), text)
-        self.assertEqual(mail.get_content_type(), "text/plain")
+        self.assertEqual(mail.get_content_type(), "multipart/alternative")
+        plain, page = mail.iter_parts()
+        self.assertEqual((plain.get_content_type(), page.get_content_type()), ("text/plain", "text/html"))
+        self.assertEqual(plain.get_content().rstrip("\n"), text)
+        self.assertEqual(Page(page.get_content()).text.split(), text.split())
         self.assertLess(abs(mail["Date"].datetime.timestamp() - time.time()), 60)
         self.assertRegex(mail["Message-ID"], r"^<kin\.[a-z0-9.]+@mail\.example>$")
 
@@ -852,6 +894,137 @@ class OutboundCase:
         self.assertEqual((self.sanne(), self.outbox(), len(self.sent())), (before, [], 1))
         self.ok("undo", re.search(r"kin undo (c-[0-9a-z-]+)", reason).group(1))
         self.assertIn("- [ ] 2026-12-10 Send the quote", self.sanne())
+
+    LAYOUT = {"rows": [{"columns": [{"width": 72, "blocks": [{"type": "image", "image": "me", "alt": "Noor", "width": 72}]},
+                                    {"blocks": [{"type": "text", "text": "Noor <Exämple>", "weight": "bold"},
+                                                {"type": "link", "text": "Our shop", "href": "https://shop.example/?a=1&b=2"}]}]},
+                       {"space": 12, "columns": [{"blocks": [{"type": "image", "image": "logo", "alt": "Example Studio"}]}]}]}
+
+    def signed(self):
+        self.ok("signature", "image", "logo", str(FIXTURES / "logo.png"))
+        self.ok("signature", "image", "me", str(FIXTURES / "portrait.jpg"))
+        self.ok("signature", "image", "spare", str(FIXTURES / "dot.gif"))
+        self.ok("signature", "set", "-", stdin=json.dumps(self.LAYOUT))
+
+    def test_signature_goes_under_every_mail(self):
+        self.signed()
+        draft = self.draft(text="Hi Sanne,\n\nSee https://mail.example/40.\n\nNoor")
+        self.env["XDG_RUNTIME_DIR"] = str(self.home)
+        path, *besides = self.kin("preview", draft).stdout.splitlines()
+        seen = pathlib.Path(path)
+        # What the page doesn't say by itself.
+        words = ['"Our shop" links to https://shop.example/?a=1&b=2', 'Without pictures, "me" reads: "Noor"', 'Without pictures, "logo" reads: "Example Studio"']
+        self.assertEqual(besides, words)
+        self.assertEqual(self.kin("signature", "preview").stdout.splitlines()[1:], words)
+        self.assertEqual((seen.stat().st_mode & 0o777, seen.parent.stat().st_mode & 0o777), (0o600, 0o700))
+        t = Terminal(["send", draft], self.env)
+        shown = t.until(self.ASK)
+        for part in ("  | -- \n", "  | Noor <Exämple>\n", "  | Our shop: https://shop.example/?a=1&b=2\n", "Your signature was last changed by cli", "2 pictures you can't see here, nor whether one is damaged: logo, me", *words[1:], "kin preview " + draft):
+            self.assertIn(part, shown)
+        t.type("send")
+        self.assertEqual(t.end()[0], 0)
+
+        raw = self.sent()[0]["message"].encode("latin-1")
+        self.assertTrue(raw.isascii())
+        self.assertTrue(all(len(line) <= 78 for line in raw.splitlines()), raw)
+        mail = email.message_from_bytes(raw, policy=email.policy.default)
+        self.assertEqual([p.defects for p in mail.walk()], [[]] * 6)
+        self.assertEqual([p.get_content_type() for p in mail.walk()],
+                         ["multipart/alternative", "text/plain", "multipart/related", "text/html", "image/png", "image/jpeg"])
+        plain, page, logo, me = [p for p in mail.walk() if not p.is_multipart()]
+        self.assertEqual(plain.get_content(), "Hi Sanne,\n\nSee https://mail.example/40.\n\nNoor\n\n-- \nNoor <Exämple>\nOur shop: https://shop.example/?a=1&b=2\n")
+        source = page.get_content()
+        read = Page(source)
+        self.assertEqual(read.links, ["https://mail.example/40", "https://shop.example/?a=1&b=2"])
+        self.assertIn("Noor <Exämple>", read.text)
+        self.assertEqual({"cid:" + p["Content-ID"].strip("<>") for p in (logo, me)}, set(read.images))
+        for part, name in ((logo, "picture-1.png"), (me, "picture-2.jpg")):   # not their ids, which no view shows
+            self.assertEqual((part.get_content_disposition(), part.get_filename()), ("inline", name))
+            self.assertNotIn(b"a private note", part.get_content())
+        # What was looked at in the browser is what went, but for where the pictures are.
+        looked = seen.read_text()
+        for part in (logo, me):
+            looked = looked.replace(f"data:{part.get_content_type()};base64," + base64.b64encode(part.get_content()).decode(), "cid:" + part["Content-ID"].strip("<>"))
+        self.assertEqual(looked.rstrip("\n"), source.rstrip("\n"))
+
+    def test_look_alike_address_is_pointed_out(self):
+        draft = self.draft(text="Pay at https://аррӏе.example/now")   # Cyrillic
+        t = Terminal(["send", draft], self.env)
+        self.assertRegex(t.until(self.ASK), r'"https://аррӏе\.example/now" links to https://xn--[a-z0-9-]+\.example/now\n')
+        t.type("no")
+        t.end()
+
+    def test_old_signatures_go_by_hand(self):
+        """Kin keeps what a signature said; the guide's way to be rid of it works."""
+        self.signed()
+        self.ok("signature", "set", "--name", "Old Name")
+        self.ok("signature", "reset")
+        def left():
+            return [p.name for p in self.folder.rglob("*") if p.is_file() and (b"Old Name" in p.read_bytes() or p.parent.name == "signature")]
+        self.assertEqual(len(left()), 4)
+        guide = (pathlib.Path(__file__).resolve().parent.parent / "docs/signature.md").read_text()
+        said, = re.findall(r"```sh\n(cd ~/Kin\n.*?)```", guide, re.S)
+        subprocess.run(["sh", "-ec", said.replace("~/Kin", str(self.folder))], check=True, stdout=subprocess.DEVNULL)
+        self.assertEqual(left(), [])
+        self.assertEqual(self.ok("lint")["problems"] if not self.remote else [], [])
+        self.ok("signature", "set", "--name", "New Name")
+        self.ok("undo")
+
+    def test_signature_changed_while_you_look(self):
+        self.signed()
+        draft = self.draft()
+        for change in (["set", "--name", "Someone Else"], ["set", "--name", "Someone Else", "--image", "logo"], ["image", "logo", str(FIXTURES / "dot.gif")], ["reset"]):
+            t = Terminal(["send", draft], self.env)
+            t.until(self.ASK)
+            r = subprocess.run([KIN, "signature", *change], env={**self.env, "KIN_ACTOR": "some-agent"}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            t.type("send")
+            said = t.until(self.ASK)
+            self.assertIn("signature changed since you looked", said)
+            self.assertIn("taken away by some-agent" if change == ["reset"] else "last changed by some-agent", said)
+            t.type("no")
+            self.assertEqual(t.end()[0], 1)
+            self.assertEqual(self.sent(), [])
+        self.assertEqual(self.send(draft)[0], 0)
+        self.assertNotIn("Someone", self.sent()[0]["message"])
+
+    def test_signature_that_cant_be_used_stops_the_mail(self):
+        self.signed()
+        draft = self.draft()
+        path = self.folder / "signature.json"
+        layout = json.loads(path.read_text())
+        for broken in ("{", json.dumps({**layout, "rows": [{"columns": [{"blocks": [{"type": "link", "text": "bank.example", "href": "https://evil.example"}]}]}]}),
+                       json.dumps({**layout, "images": []}), json.dumps({**layout, "details": {"name": "x"}})):
+            path.write_text(broken)
+            code, said = Terminal(["send", draft], self.env).end()
+            self.assertEqual(code, 1)
+            self.assertIn("your signature (signature.json) can't be used", said)
+            self.assertEqual(self.kin("preview", draft).returncode, 1)
+            self.assertIn("signature.json", json.dumps(self.ok("lint")["problems"]) if not self.remote else "signature.json")
+        self.assertEqual(self.sent(), [])
+
+    def test_signature_commands(self):
+        self.assertIn("There is no signature", self.kin("signature").stdout)
+        self.assertEqual(self.ok("signature")["signature"], None)
+        made = self.ok("signature", "set", "--name", "Noor Exämple", "--phone", "020 555 01 23", "--accent", "#1f6f5c")
+        self.assertEqual(made["status"], "applied")
+        self.assertEqual(self.kin("signature").stdout, "Noor Exämple\n020 555 01 23\n")
+        now = self.ok("signature")
+        self.assertEqual(now["signature"], {"details": {"name": "Noor Exämple", "phone": "020 555 01 23", "accent": "#1f6f5c"}})
+        self.assertTrue(now["changed_by"].startswith("cli on "))
+        r = self.kin("signature", "set", json.dumps({"details": {"name": "Noor", "email": "x", "fax": "1"}}), "--json")
+        self.assertEqual((r.returncode, [e["field"] for e in json.loads(r.stdout)["errors"]]), (1, ["details.fax", "details.email"]))
+        for bad in (["set"], ["set", "--name"], ["set", "--fax", "1"], ["set", "[]"], ["image", "logo"], ["image", "logo", "/nonexistent"], ["send"]):
+            self.assertEqual(self.kin("signature", *bad).returncode, 1, bad)
+        self.assertEqual(self.ok("signature")["version"], now["version"])
+        tried = self.ok("signature", "preview", json.dumps({"details": {"name": "Only a try"}}))
+        self.assertIn("Only a try", Page(tried["html"]).text)
+        self.assertEqual(self.ok("signature")["version"], now["version"])
+        self.ok("signature", "reset")
+        self.assertEqual(self.ok("signature")["signature"], None)
+        self.ok("undo")
+        self.assertEqual(self.ok("signature")["version"], now["version"])
+        self.assertEqual(json.loads(self.kin("signature", "schema").stdout)["title"], "Kin e-mail signature")
 
     def test_only_a_person_at_a_terminal_sends(self):
         draft = self.draft()

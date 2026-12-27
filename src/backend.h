@@ -34,6 +34,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList changes READ changes NOTIFY changed)      // groups for Changes, newest first
     Q_PROPERTY(QVariantList outreach READ outreach NOTIFY changed)    // a list of people per status
     Q_PROPERTY(QVariantList drafts READ drafts NOTIFY changed)        // the outbox
+    Q_PROPERTY(QVariantMap signature READ signature NOTIFY changed)   // with its pictures, as `signature` answers
     Q_PROPERTY(QString mailFrom READ mailFrom CONSTANT)
     Q_PROPERTY(QString cantSend READ cantSend CONSTANT)               // why this window can't send, or ""
     Q_PROPERTY(QString today READ today CONSTANT)
@@ -59,6 +60,7 @@ public:
     ~Backend() override;
     void setPicker(FilePicker *picker);   // tests swap the portal for a fake
     void setOpener(const QString &command) { m_opener = command; }   // tests; default omarchy-launch-editor, else xdg-open
+    void setBrowser(const QString &command) { m_browser = command; }   // tests; default xdg-open
     // Tests: the job runner inherits this process's environment, so a test
     // swaps it for a fake rather than reach the real queue.
     void setRunner(const QString &program) { m_runner = program; }
@@ -81,6 +83,7 @@ public:
     QVariantList changes() const { return m_changes; }
     QVariantList outreach() const { return m_outreach; }
     QVariantList drafts() const { return m_drafts; }
+    QVariantMap signature() const { return m_signature.toVariantMap(); }
     QString mailFrom() const { return m_dispatch->settings().mailFrom.trimmed(); }
     QString cantSend() const;
     QString today() const { return m_today.toString(Qt::ISODate); }
@@ -131,7 +134,11 @@ public:
     Q_INVOKABLE void setOutreach(const QString &person, const QString &status);
     Q_INVOKABLE void saveDraft(const QString &person, const QString &draft, const QString &to, const QString &subject, const QString &text);   // draft "" writes a new one
     Q_INVOKABLE void dropDraft(const QString &draft);
-    Q_INVOKABLE void sendDraft(const QVariantMap &draft);                // as the dialog showed it, after you confirmed
+    // A mail with a signature as it goes out: html, text, the links whose words
+    // don't say where they go, and the problem when a picture can't be shown.
+    Q_INVOKABLE QVariantMap mailLooks(const QString &text, const QVariantMap &signature) const;
+    Q_INVOKABLE void openMail(const QString &text, const QVariantMap &signature);   // its HTML in your browser
+    Q_INVOKABLE void sendDraft(const QVariantMap &draft, const QVariantMap &signature);   // as the dialog showed them, after you confirmed
     Q_INVOKABLE void settleDraft(const QVariantMap &draft, bool sent);   // you looked in your Sent folder
     Q_INVOKABLE void retryJob(const QString &job);
     Q_INVOKABLE void dismissNotice() { m_notice.clear(); emit changed(); }
@@ -150,7 +157,7 @@ signals:
     void draftChanged(const QString &draft);    // it changed after you read it, so it wasn't sent
 
 private:
-    struct Snapshot { CommandResult action, today, people, changes, show, outreach, outbox; };
+    struct Snapshot { CommandResult action, today, people, changes, show, outreach, outbox, signature; };
     // Runs a command (or none) and then reads everything again, on the worker;
     // after() and apply() run back on the window's thread.
     void run(const QString &name, const QJsonObject &args, std::function<void(const CommandResult &)> after = {});
@@ -166,7 +173,7 @@ private:
     std::unique_ptr<Dispatch> m_dispatch;
     QThreadPool m_pool;
     FilePicker *m_picker = nullptr;
-    QString m_stateDir, m_privateDir, m_kin, m_runner, m_opener, m_openId, m_openName, m_query, m_seenAt, m_notice, m_problem, m_newest, m_openedBy;
+    QString m_stateDir, m_privateDir, m_kin, m_runner, m_opener, m_openId, m_openName, m_query, m_seenAt, m_notice, m_problem, m_newest, m_openedBy, m_browser = "xdg-open";
     QDate m_today;
     QVariantList m_owed, m_quiet, m_review, m_people, m_kinds, m_found, m_changes, m_agentGroups, m_outreach, m_drafts;
     QVariantMap m_counts, m_person, m_personJson;
@@ -174,9 +181,9 @@ private:
     QHash<QString, QJsonArray> m_candidates;
     QJsonArray m_waiting;
     QStringList m_undo, m_redo;
-    QJsonObject m_conflictUndo;
+    QJsonObject m_conflictUndo, m_signature;
     int m_changeCount = 0, m_busy = 0;
-    bool m_clearDeck = false, m_loaded = false, m_online = true, m_active = false;
+    bool m_clearDeck = false, m_loaded = false, m_online = true, m_active = false, m_askedAgain = false;
     QTimer m_poll;
     QFileSystemWatcher m_watcher;
 };

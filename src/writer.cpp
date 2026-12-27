@@ -12,6 +12,7 @@
 #include "dates.h"
 #include "frontmatter.h"
 #include "outbound.h"
+#include "signature.h"
 
 namespace {
 
@@ -94,11 +95,12 @@ QJsonArray candidatesJson(const QVector<Candidate> &candidates, const Vault &vau
     return out;
 }
 
-// Kin writes only people/<name>.md, orgs/<name>.md and drafts/<id>.md. Paths also come from
+// Kin writes only people/<name>.md, orgs/<name>.md, drafts/<id>.md and
+// signature.json. Paths also come from
 // the journal (undo), which a synced folder may have received from elsewhere,
 // so every file access checks the path first.
 bool Writer::Files::allowed(const QString &path) {
-    static const QRegularExpression shape("^(people|orgs|drafts)/[^/\\\\]+\\.md$");
+    static const QRegularExpression shape("^((people|orgs|drafts)/[^/\\\\]+\\.md|signature\\.json)$");
     return shape.match(path).hasMatch() && !path.contains("..") && !QFileInfo(path).fileName().startsWith('.');
 }
 
@@ -1248,6 +1250,12 @@ Result Writer::undo(const QString &changeId, int edit, const Actor &actor, bool 
             *reason = conflicts.size() == 1 ? "that line was edited since; restore it anyway?"
                                             : QString("%1 lines were edited since; restore them anyway?").arg(conflicts.size());
             return false;
+        }
+        if (const auto it = files.texts.constFind(signaturePath()); it != files.texts.cend() && !files.removed.contains(signaturePath())) {
+            if (const QString lost = lostSignatureImage(m_folder, it->text()); !lost.isEmpty()) {
+                *reason = "Not undone: Kin no longer has the picture \"" + lost + "\" that signature showed.";
+                return false;
+            }
         }
         // Whatever the change was, an agent's undo leaves a "not interested" standing.
         for (const Record &r : m_vault.records()) {

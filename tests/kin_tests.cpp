@@ -17,6 +17,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <QtTest>
 
 #include "backend.h"
@@ -1081,10 +1082,15 @@ private slots:
         Open o;
         QVERIFY(o.start());
         const QString before = o.board.file("people/amara-okafor.md");
+        // The window knows of a write once it has read everything again, a moment after the file changed.
+        const auto count = [&] { return o.board.backend->changes().size(); };
+        const qsizetype changes = count();
         o.key('d');
         QTRY_VERIFY(o.board.file("people/amara-okafor.md") != before);
+        QTRY_COMPARE(count(), changes + 1);
         o.key('Z', Qt::ControlModifier);
         QTRY_COMPARE(o.board.file("people/amara-okafor.md"), before);
+        QTRY_COMPARE(count(), changes + 2);
         o.key('Z', Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(o.board.file("people/amara-okafor.md") != before);
     }
@@ -1259,8 +1265,161 @@ private slots:
         QTRY_VERIFY(send->property("armed").toBool());
         o.key(Qt::Key_Return, Qt::ControlModifier);
         QTRY_COMPARE(o.board.mails().size(), 1);
-        QVERIFY(o.board.mails()[0]["message"].toString().endsWith("\n\nSecond\n"));
+        QVERIFY(o.board.mails()[0]["message"].toString().contains("\n\nSecond\n"));
         QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    // The dialog shows the mail its receiver gets, and that mail is what goes.
+    void theMailAsItGoesOut() {
+        Open o(true, true);
+        QVERIFY(o.start());
+        o.board.backend->setBrowser(o.board.dir.path() + "/opener");
+        Dispatch agent({}, {}, o.board.folder, o.board.dir.path() + "/locks");
+        agent.setActor({"claude-code", {}, true, {}});
+        const auto signs = [&](const QString &name) {
+            return agent.call("set-signature", {{"signature", QJsonObject{{"rows", QJsonArray{QJsonObject{{"columns", QJsonArray{QJsonObject{{"blocks", QJsonArray{
+                QJsonObject{{"type", "text"}, {"text", name}}, QJsonObject{{"type", "link"}, {"text", "Our %2 shop"}, {"href", "https://shop.example"}},
+                QJsonObject{{"type", "image"}, {"image", "logo"}, {"alt", "Example %1 Studio"}, {"radius", 6}}}}}}}}}}}}}).json["status"].toString();
+        };
+        QFile logo(KIN_FIXTURES "/signature/logo.png");
+        QVERIFY(logo.open(QIODevice::ReadOnly));
+        QCOMPARE(agent.call("add-signature-image", {{"id", "logo"}, {"data", QString::fromLatin1(logo.readAll().toBase64())}}).json["status"].toString(), QString("applied"));
+        QCOMPARE(signs("Robin Example"), QString("applied"));
+        const QString text = QString::fromUtf8("Hi <b>Sanne</b> https://аррӏе.example");   // Cyrillic
+        QVERIFY(!o.board.draftTo("Sanne Bakker", "Your quote", text).isEmpty());
+
+        // The composer has it under the text.
+        QTRY_VERIFY(!o.board.backend->signature()["version"].toString().isEmpty());
+        o.key('b');
+        QTRY_VERIFY(o.w->find("draft0"));
+        o.key(Qt::Key_Right);
+        o.key(Qt::Key_Return);
+        auto *composer = o.root()->findChild<QObject *>("composer");
+        QTRY_VERIFY(composer->property("opened").toBool());
+        QVERIFY(item(composer->property("contentItem").value<QQuickItem *>(), "draftSignature")->property("html").toString().contains("Robin Example"));
+        o.key(Qt::Key_Escape);
+        QTRY_VERIFY(!composer->property("visible").toBool());
+
+        auto *send = o.root()->findChild<QObject *>("send");
+        const auto part = [&](const char *name) { return item(send->property("contentItem").value<QQuickItem *>(), name); };
+        o.key('S', Qt::ShiftModifier);
+        QTRY_VERIFY(send->property("armed").toBool());
+        QCOMPARE(send->property("blocked").toString(), QString());
+        const QString html = part("sendPaper")->property("html").toString();
+        QVERIFY(part("sendPaper")->isVisible() && !part("sendText")->isVisible());
+        QVERIFY(html.contains("Hi &lt;b&gt;Sanne&lt;/b&gt;") && html.contains("Robin Example") && html.contains("<img src=\"data:image/png;base64,"));
+        QVERIFY(part("sendLinks")->property("text").toString().contains("“Our %2 shop” links to "));
+        QVERIFY(part("sendLinks")->property("text").toString().contains("https://shop.example"));
+        QVERIFY(part("sendLinks")->property("text").toString().contains("Without pictures, “logo” reads: “Example %1 Studio”"));
+        QVERIFY(part("sendLinks")->property("text").toString().contains(QString::fromUtf8("“https://аррӏе.example” links to ")) && part("sendLinks")->property("text").toString().contains("https://xn--"));
+        QVERIFY2(part("sendSigned")->property("text").toString().contains("Claude"), qPrintable(part("sendSigned")->property("text").toString()));
+        o.key('p');
+        QTRY_VERIFY(part("sendText")->isVisible() && !part("sendPaper")->isVisible());
+        QCOMPARE(part("sendText")->property("text").toString(), text + "\n\n-- \nRobin Example\nOur %2 shop: https://shop.example");
+        o.key('p');
+        QTRY_VERIFY(part("sendPaper")->isVisible());
+        o.key('o');
+        QTRY_VERIFY(o.board.log("opener").endsWith("mail.html\n"));
+        QFile page(o.board.log("opener").trimmed());
+        QVERIFY(page.open(QIODevice::ReadOnly));
+        QVERIFY(QString::fromUtf8(page.readAll()).contains("Our %2 shop"));
+        QCOMPARE(page.permissions() & (QFile::ReadGroup | QFile::ReadOther), QFile::Permissions());
+        page.remove();
+
+        // It changes while you read: nothing goes, and you see the new one.
+        QCOMPARE(signs("Robin E. Example"), QString("applied"));
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTRY_VERIFY(send->property("changed").toBool() && send->property("opened").toBool());
+        QCOMPARE(o.board.mails().size(), 0);
+        QTRY_VERIFY(part("sendPaper")->property("html").toString().contains("Robin E. Example"));
+        QTRY_VERIFY(send->property("armed").toBool());
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(o.board.mails().size(), 1);
+        const QString mail = o.board.mails()[0]["message"].toString();
+        QVERIFY(mail.contains("Robin E. Example") && mail.contains("\nContent-ID: <logo."));
+        QTRY_VERIFY(!send->property("visible").toBool());
+
+        // Changes has it, by whom, and undoes it.
+        const auto newest = [&] {
+            for (const QVariant &g : o.board.backend->changes())
+                if (const QVariantMap i = g.toMap()["items"].toList().value(0).toMap(); i["kind"] == "signature")
+                    return i;
+            return QVariantMap();
+        };
+        QCOMPARE(newest()["before"].toString(), QString("Robin Example\nOur %2 shop: https://shop.example"));
+        QCOMPARE(newest()["after"].toString(), QString("Robin E. Example\nOur %2 shop: https://shop.example"));
+        QVERIFY2(o.w->warnings.isEmpty(), qPrintable(o.w->warnings.join('\n')));
+    }
+
+    // A server that never sends the pictures along is asked for them again once,
+    // and then with every look, not without a pause.
+    void picturesThatNeverCome() {
+        QTcpServer web;
+        QVERIFY(web.listen(QHostAddress::LocalHost));
+        int asked = 0;
+        connect(&web, &QTcpServer::newConnection, &web, [&] {
+            QTcpSocket *s = web.nextPendingConnection();
+            connect(s, &QTcpSocket::readyRead, s, [&, s] {
+                const QByteArray request = s->property("got").toByteArray() + s->readAll();
+                s->setProperty("got", request);
+                static const QRegularExpression length("\r\ncontent-length: *(\\d+)", QRegularExpression::CaseInsensitiveOption);
+                const qsizetype head = request.indexOf("\r\n\r\n");
+                if (head < 0 || request.size() < head + 4 + length.match(QString::fromLatin1(request)).captured(1).toInt())
+                    return;
+                const bool signature = request.startsWith("POST /api/signature ");
+                asked += signature;
+                const QByteArray body = signature ? R"({"signature": {"details": {"name": "Robin"}}, "images": [{"id": "logo"}], "version": "1"})" : "{}";
+                s->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                s->disconnectFromHost();
+            });
+        });
+        QTemporaryDir dir;
+        ClientSettings settings;
+        settings.server = "http://127.0.0.1:" + QString::number(web.serverPort());
+        Backend backend(Dispatch(settings, "kin_x", {}, dir.path() + "/locks"), dir.path() + "/state", dir.path() + "/private", QDate(2026, 12, 14), KIN_BINARY);
+        backend.refresh();
+        QTRY_VERIFY(asked >= 2);
+        QTest::qWait(500);
+        const int before = asked;
+        QVERIFY2(before <= 4, qPrintable(QString::number(before)));   // a look of its own at the start, ours, and one more
+        QCOMPARE(backend.signature()["version"].toString(), QString());
+        backend.refresh();   // the next look asks again
+        QTRY_VERIFY(asked > before);
+        QTest::qWait(500);
+        QCOMPARE(asked, before + 1);
+    }
+
+    // Kin's core checks a picture's structure; one that can't be shown can't be sent.
+    void aPictureNobodyCanSee() {
+        Open o(true, true);
+        QVERIFY(o.start());
+        const auto chunk = [](const QByteArray &type, const QByteArray &data) {
+            quint32 c = 0xFFFFFFFFu;
+            for (const char b : type + data) {
+                c ^= uchar(b);
+                for (int k = 0; k < 8; ++k)
+                    c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            }
+            QByteArray out(4, 0), end(4, 0);
+            qToBigEndian(quint32(data.size()), out.data());
+            qToBigEndian(~c, end.data());
+            return out + type + data + end;
+        };
+        const QByteArray png = "\x89PNG\r\n\x1a\n" + chunk("IHDR", QByteArray("\0\0\0\x20\0\0\0\x20\x08\x02\0\0\0", 13)) + chunk("IDAT", "no picture at all") + chunk("IEND", {});
+        Dispatch agent({}, {}, o.board.folder, o.board.dir.path() + "/locks");
+        QCOMPARE(agent.call("add-signature-image", {{"id", "me"}, {"data", QString::fromLatin1(png.toBase64())}}).json["status"].toString(), QString("applied"));
+        QCOMPARE(agent.call("set-signature", {{"signature", QJsonObject{{"details", QJsonObject{{"name", "Robin"}, {"image", "me"}}}}}}).json["status"].toString(), QString("applied"));
+        QVERIFY(!o.board.draftTo("Sanne Bakker", "Your quote", "Hi").isEmpty());
+        o.key('b');
+        QTRY_VERIFY(o.w->find("draft0"));
+        o.key(Qt::Key_Right);
+        o.key('S', Qt::ShiftModifier);
+        auto *send = o.root()->findChild<QObject *>("send");
+        QTRY_VERIFY(send->property("armed").toBool());
+        QVERIFY2(send->property("blocked").toString().contains("\"me\""), qPrintable(send->property("blocked").toString()));
+        o.key(Qt::Key_Return, Qt::ControlModifier);
+        QTest::qWait(300);
+        QCOMPARE(o.board.mails().size(), 0);
     }
 
     void aDraftAnAgentChangedOpensAsItIsNow() {
@@ -1369,9 +1528,9 @@ private slots:
         QTRY_COMPARE(second.drafts().size(), 1);
         QVERIFY(write(board.dir.path() + "/mail/mode", "wait"));
         const QVariantMap draft = board.backend->drafts()[0].toMap();
-        board.backend->sendDraft(draft);
-        second.sendDraft(draft);
-        board.backend->sendDraft(draft);
+        board.backend->sendDraft(draft, {});
+        second.sendDraft(draft, {});
+        board.backend->sendDraft(draft, {});
         QTRY_COMPARE(board.mails().size(), 1);
         QTRY_VERIFY(second.notice().contains("Not sent") || board.backend->notice().contains("Not sent"));
         QVERIFY(write(board.dir.path() + "/mail/go", ""));
@@ -1383,7 +1542,7 @@ private slots:
 
     void whoAndWhenTheWindowWontSend() {
         const auto tries = [](Board &board) {
-            board.backend->sendDraft(board.backend->drafts()[0].toMap());
+            board.backend->sendDraft(board.backend->drafts()[0].toMap(), {});
             board.backend->settleDraft(board.backend->drafts()[0].toMap(), true);
             QTest::qWait(400);
             return board.mails().size();
@@ -1439,7 +1598,7 @@ private slots:
                 sanne = p.toMap()["id"].toString();
         s.backend->saveDraft(sanne, {}, {}, "Your quote", "Hi from here");
         QTRY_COMPARE(s.backend->drafts().size(), 1);
-        s.backend->sendDraft(s.backend->drafts()[0].toMap());
+        s.backend->sendDraft(s.backend->drafts()[0].toMap(), s.backend->signature());
         QTRY_COMPARE(s.backend->drafts().size(), 0);
         QCOMPARE(sentMails(s.dir.path() + "/mail").size(), 1);
         QFile file(s.dir.path() + "/data/Kin/people/sanne-bakker.md");
@@ -1452,7 +1611,7 @@ private slots:
         const QVariantMap draft = s.backend->drafts()[0].toMap();
         s.server.terminate();
         QVERIFY(s.server.waitForFinished(5000));
-        s.backend->sendDraft(draft);
+        s.backend->sendDraft(draft, s.backend->signature());
         QTRY_VERIFY2(s.backend->notice().startsWith("not sent: "), qPrintable(s.backend->notice()));
         QCOMPARE(sentMails(s.dir.path() + "/mail").size(), 1);
     }

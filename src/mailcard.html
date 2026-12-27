@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Kin puts the script's hash here, so a page with another script in it doesn't run. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>An e-mail in Kin</title>
+<!--
+  Kin's card for MCP Apps (docs/signature.md, "The card"): one mail as it would
+  go, or a signature. It is read-only on purpose. It calls no tool and has no
+  button: Kin can't tell your click here from an agent's, so sending stays in
+  Kin. Restyle it freely; keep the ids, and keep text going in as text.
+-->
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(oklch(0.24 0.01 250), oklch(0.93 0.005 250));
+  --quiet: light-dark(oklch(0.5 0.012 250), oklch(0.72 0.01 250));
+  --line: light-dark(oklch(0.9 0.005 250), oklch(0.36 0.01 250));
+  --ground: light-dark(oklch(0.975 0.003 250), oklch(0.24 0.008 250));
+  --waits: light-dark(oklch(0.52 0.11 65), oklch(0.8 0.11 75));
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--ink); font: 14px/1.45 system-ui, sans-serif; overflow-wrap: anywhere; }
+main { background: var(--ground); border: 1px solid var(--line); border-radius: 10px; overflow: clip; }
+header, footer { padding: 14px 16px; }
+h1 { margin: 0; font-size: 17px; line-height: 1.3; font-weight: 600; text-wrap: balance; }
+p { margin: 0; }
+#to { margin-block-end: 4px; }
+#by, #links, #problem { color: var(--quiet); font-size: 13px; }
+#by { margin-block-start: 4px; }
+/* A mail is shown on white, as most people read it and as Kin's window shows it. */
+#mail { background: white; color: oklch(0.22 0 0); color-scheme: light; padding: 18px 16px; border-block: 1px solid var(--line); overflow-x: auto; }
+#mail:empty { display: none; }
+#mail p { overflow-wrap: anywhere; }
+#links { margin: 0 0 10px; padding: 0; list-style: none; display: grid; gap: 2px; }
+#links:empty { display: none; }
+#links bdi { color: var(--ink); }
+#state { font-weight: 600; color: var(--waits); }
+#problem:not(:empty) { margin-block-start: 4px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <p id="to"></p>
+    <h1 id="subject">Waiting for Kin…</h1>
+    <p id="by"></p>
+  </header>
+  <div id="mail"></div>
+  <footer id="foot" hidden>
+    <ul id="links"></ul>
+    <p id="state" role="status"></p>
+    <p id="problem"></p>
+  </footer>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const host = window.parent;
+const send = message => host.postMessage({ jsonrpc: "2.0", ...message }, "*");
+
+// "claude-code on laptop" reads as Claude, your own window as you.
+const name = actor => {
+  const client = String(actor || "").split(" on ")[0];
+  return client.startsWith("claude") ? "Claude" : client === "window" || client === "cli" ? "you" : client;
+};
+const when = iso => {
+  const d = new Date(iso || "");
+  return isNaN(d) ? "" : ", " + d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+};
+
+// Kin escapes everything in its HTML already. Even so, nothing here is set as
+// HTML: the mail is read apart from this page, and only these elements and
+// attributes are made anew. A link goes nowhere; where it would is listed below.
+const elements = ["DIV", "TABLE", "TBODY", "TR", "TD", "P", "SPAN", "A", "BR", "IMG"];
+const attributes = ["dir", "align", "valign", "width", "height", "cellpadding", "cellspacing", "border", "bgcolor", "alt", "role"];
+function copy(from, to) {
+  for (const node of from.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      to.append(node.data);
+    } else if (elements.includes(node.nodeName)) {
+      const made = document.createElement(node.nodeName);
+      for (const key of attributes) {
+        if (node.hasAttribute(key))
+          made.setAttribute(key, node.getAttribute(key));
+      }
+      if (!/url\(|image/i.test(node.style.cssText))
+        made.style.cssText = node.style.cssText;
+      if (node.nodeName === "IMG" && /^data:image\/(png|jpeg|gif);base64,/.test(node.getAttribute("src")))
+        made.src = node.getAttribute("src");
+      if (node.nodeName === "A") {
+        made.title = node.getAttribute("href") || "";
+        made.style.color ||= "#1a56c4";
+      }
+      copy(node, made);
+      to.append(made);
+    }
+  }
+}
+
+function show(result) {
+  const card = (result && result._meta && result._meta["kin/card"]) || {};
+  const answer = (result && result.structuredContent) || {};
+  const draft = card.draft;
+  el("mail").replaceChildren();
+  el("links").replaceChildren();
+  el("problem").textContent = "";
+  if (!card.html) {
+    el("to").textContent = "";
+    el("by").textContent = "";
+    el("subject").textContent = card.reason || answer.reason || (result && result.isError && result.content?.[0]?.text) || "Kin has nothing to show here.";
+    el("foot").hidden = true;
+    return;
+  }
+  el("foot").hidden = false;
+  if (draft) {
+    el("to").textContent = "To " + draft.person.name + " <" + draft.to + ">";
+    el("subject").textContent = draft.quoted.subject;
+    el("by").textContent = "Written by " + name(draft.by) + when(draft.written) + (draft.changed_by ? "; changed by " + name(draft.changed_by) : "");
+    el("state").textContent = draft.state === "sending" ? "Being sent."
+      : draft.state === "unsure" ? "Kin isn't sure this was sent. Look in Kin."
+      : "Waiting in your outbox. Send it in Kin.";
+    if (draft.problem)
+      el("problem").textContent = "It can't be sent as it is: " + draft.problem + ".";
+  } else {
+    el("to").textContent = "";
+    el("subject").textContent = "Signature";
+    el("by").textContent = "changed" in card ? "Changed by " + (name(card.changed_by) || "hand") + when(card.changed) : "A try-out. Nothing is saved yet.";
+    el("state").textContent = "";
+  }
+  copy(new DOMParser().parseFromString(card.html, "text/html").body, el("mail"));
+  // The others say their address themselves; Kin checks that it is the one they go to.
+  for (const link of (card.links || []).filter(l => !l.named)) {
+    const item = document.createElement("li"), text = document.createElement("bdi");
+    text.textContent = link.text || "The picture";
+    item.append(text, " links to " + link.target);
+    el("links").append(item);
+  }
+  for (const alt of card.alts || []) {
+    const item = document.createElement("li"), text = document.createElement("bdi");
+    text.textContent = alt.text;
+    item.append("Without pictures, “" + alt.image + "” reads: “", text, "”");
+    el("links").append(item);
+  }
+}
+
+const dress = context => {
+  if (context && (context.theme === "light" || context.theme === "dark"))
+    document.documentElement.dataset.theme = context.theme;
+};
+window.addEventListener("message", event => {
+  const m = event.data;
+  if (event.source !== host || !m || m.jsonrpc !== "2.0")
+    return;
+  if (m.id === 1 && m.result) {
+    dress(m.result.hostContext);
+    send({ method: "ui/notifications/initialized", params: {} });
+    new ResizeObserver(() => send({ method: "ui/notifications/size-changed",
+      params: { width: document.documentElement.scrollWidth, height: Math.ceil(document.body.getBoundingClientRect().height) } })).observe(document.body);
+  } else if (m.method === "ui/notifications/tool-result") {
+    show(m.params);
+  } else if (m.method === "ui/notifications/tool-cancelled") {
+    show({ structuredContent: { reason: "This was cancelled." } });
+  } else if (m.method === "ui/notifications/host-context-changed") {
+    dress(m.params);
+  } else if (m.method === "ping" || m.method === "ui/resource-teardown") {
+    send({ id: m.id, result: {} });
+  }
+});
+send({ id: 1, method: "ui/initialize", params: { protocolVersion: "2026-01-26", appInfo: { name: "kin-mail", version: "1" }, appCapabilities: { availableDisplayModes: ["inline"] } } });
+</script>
+</body>
+</html>

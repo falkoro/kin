@@ -459,12 +459,16 @@ class Chain(Base):
         self.assertIn("Sent to Sanne Bakker", said)
         one, = self.fake.sent()
         mail = email.message_from_bytes(base64.b64decode(one[3]), policy=email.policy.default)
-        self.assertEqual((mail["To"], mail["Subject"], mail.get_content().replace("\r\n", "\n").rstrip("\n")), ("sanne@acme.example", "Een offerte – 😀", text))
+        self.assertEqual((mail["To"], mail["Subject"], mail.get_body(("plain",)).get_content().replace("\r\n", "\n").rstrip("\n")), ("sanne@acme.example", "Een offerte – 😀", text))
         self.assertIn(f"mail out: Een offerte – 😀 [via:: email {mail['Message-ID']}]", self.sanne())
         self.assertEqual(self.outbox(), [])
-        # The longest mail Kin writes.
+        # The longest mail Kin writes, with a signature and its picture.
+        self.ok("signature", "image", "logo", str(test_cli.FIXTURES / "logo.png"))
+        self.ok("signature", "set", "--name", "Noor Exämple", "--image", "logo")
         self.assertEqual(self.send(self.draft("Lang", "€" * 50000))[0], 0)
         self.assertEqual(len(self.fake.sent()), 2)
+        mail = email.message_from_bytes(base64.b64decode(self.fake.sent()[1][3]), policy=email.policy.default)
+        self.assertEqual([p.get_content_type() for p in mail.walk()], ["multipart/alternative", "text/plain", "multipart/related", "text/html", "image/png"])
 
     def test_not_sent(self):
         draft = self.draft()

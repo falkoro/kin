@@ -187,7 +187,7 @@ Item {
                         if (!page.group)
                             return "";
                         const by = qsTr("by %1, %2").arg(Words.agent(page.group.actor, translator.language)).arg(Words.when(page.group.at, backend.today, translator.language));
-                        const what = page.item ? Words.label(page.item) + " · " + (page.item.name || "")
+                        const what = page.item ? [Words.label(page.item), page.item.name].filter(Boolean).join(" · ")
                                                : qsTr("Waiting: which %1?").arg(page.group.who || "");
                         return "<b>" + what.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b>&nbsp;&nbsp;<font color=\"" + theme.secondary + "\">" + by + "</font>";
                     }

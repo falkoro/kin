@@ -17,6 +17,7 @@
         <file alias="OutreachPage.qml">OutreachPage.qml</file>
         <file alias="Composer.qml">Composer.qml</file>
         <file alias="SendDialog.qml">SendDialog.qml</file>
+        <file alias="MailPaper.qml">MailPaper.qml</file>
         <file alias="StandDialog.qml">StandDialog.qml</file>
         <file alias="kin.svg">../share/kin.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

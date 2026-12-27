@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "signature.h"
 #include "writer.h"
 
 namespace {
@@ -413,7 +414,7 @@ Result Writer::dropDraft(const QString &id, const Actor &actor) {
 // Before the mail program runs, the draft is marked as being sent, under the
 // lock every write takes. Whoever comes second finds the mark, and a crash
 // leaves it there, so no mail is handed over twice.
-Result Writer::startMail(const QString &id, const QString &version, const QString &messageId, const Actor &actor) {
+Result Writer::startMail(const QString &id, const QString &version, const QString &signature, const QString &messageId, const Actor &actor) {
     bool changed = false;
     Result result = commit(start("mail_started", actor, {}, {{"draft", id}, {"message_id", messageId}}), [&](Change &c, Files &files, QString *reason) {
         Draft d;
@@ -436,6 +437,14 @@ Result Writer::startMail(const QString &id, const QString &version, const QStrin
         if (problem.isEmpty() && d.version() != version) {
             changed = true;
             problem = "the draft changed since you looked at it";
+        }
+        QString unusable;
+        const QString signedNow = Signature::read(m_folder, &unusable).version();
+        if (problem.isEmpty())
+            problem = unusable;
+        if (problem.isEmpty() && signedNow != signature) {
+            changed = true;
+            problem = "your signature changed since you looked at it";
         }
         if (!problem.isEmpty()) {
             *reason = "Not sent: " + sentence(problem);

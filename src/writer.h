@@ -7,6 +7,9 @@
 #include "vault.h"
 #include "vcard.h"
 
+struct SignatureError;
+struct StoredSignature;
+
 struct Actor {
     QString client = "cli", device;   // "claude-code", "laptop"; device "" in local mode
     bool interactive = true;          // false on the window path: nobody there can be asked
@@ -66,9 +69,16 @@ public:
     Result writeDraft(const QString &who, const QString &to, const QString &subject, const QString &text, const Source &, const Actor &);
     Result changeDraft(const QString &draft, const QJsonObject &changes, const Source &, const Actor &);   // to, subject, text
     Result dropDraft(const QString &draft, const Actor &);
-    Result startMail(const QString &draft, const QString &version, const QString &messageId, const Actor &);
+    Result startMail(const QString &draft, const QString &version, const QString &signature, const QString &messageId, const Actor &);   // signature: its version
     Result endMail(const QString &draft, const QString &messageId, const QString &outcome, const QString &why, bool settle,
                    const Actor &, QDate today);
+
+    // The signature under every mail (signature.cpp). Agents may change it, so
+    // like every write it names its author and can be undone.
+    Result setSignature(const QJsonObject &layout, const Source &, const Actor &);
+    Result addSignatureImage(const QString &id, const QByteArray &bytes, const Source &, const Actor &);   // replaces one with that id
+    Result removeSignatureImage(const QString &id, const Source &, const Actor &);
+    Result resetSignature(const Source &, const Actor &);
 
     // edit -1 = the whole change; change "" = the latest applied change that isn't undone.
     Result undo(const QString &change, int edit, const Actor &, bool restoreAnyway = false);
@@ -81,7 +91,7 @@ public:
         QString folder;
         QMap<QString, PersonText> texts;    // by path relative to the folder; a QMap so pointers survive inserts
         QHash<QString, QString> original;   // what each held when loaded
-        QSet<QString> created, removed, refused;   // refused: paths outside people/, orgs/ and drafts/
+        QSet<QString> created, removed, refused;   // refused: any path Kin doesn't write
         static bool allowed(const QString &path);
         PersonText *open(const QString &path, QString *error);   // nullptr when it can't be read
         PersonText &create(const QString &path, const QString &text);
@@ -94,6 +104,8 @@ public:
     QString newPersonText(const QJsonObject &fields, const QString &id, QString orgId) const;   // front matter and the four headings
 
 private:
+    Result changeSignature(const QString &op, const QJsonObject &call, const Source &, const Actor &,
+                           const std::function<QString(StoredSignature &, QVector<SignatureError> &)> &change);   // answers the echo
     Result recordImpl(QJsonObject payload, Actor actor, QDate today, const QString &resolves);
     bool mailSent(const QString &draft) const;   // the journal says this draft went out
     Result found(const QString &who, const Record **record);   // a plain error unless `who` is one record

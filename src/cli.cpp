@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QProcess>
 #include <QThread>
 #include <cstdio>
 #include <termios.h>
@@ -68,7 +69,16 @@ const char *usage =
     "  kin outbox [draft]                  the drafts waiting, or one in full\n"
     "  kin change-draft <draft> [--to ADDRESS] [--subject S] [--text TEXT|-]\n"
     "  kin drop-draft <draft>\n"
+    "  kin preview <draft>                 the mail as it would go, in your browser\n"
     "  kin send <draft>                    send one; only you, in a terminal, after reading it\n"
+    "  kin signature                       the signature under every mail\n"
+    "  kin signature set [--name N] [--role R] [--organisation O] [--phone P] [--email E]\n"
+    "                    [--website W] [--address A] [--note T] [--accent #RRGGBB] [--image ID]\n"
+    "  kin signature set <json|->          a layout of your own (docs/signature.md)\n"
+    "  kin signature image <id> <file>     add or replace a picture: PNG, JPEG or GIF\n"
+    "  kin signature remove-image <id>\n"
+    "  kin signature preview [json|-]      in your browser, without saving it\n"
+    "  kin signature reset | schema\n"
     "\n"
     "Free text:\n"
     "  kin tell <sentence|-> [--about P]   the short form at once, anything else to the agent\n"
@@ -253,11 +263,11 @@ QString draftLine(const QJsonObject &d) {
 
 // The whole mail. Each line of its text is marked, so nothing in it can pass
 // for something Kin says.
-QString draftText(const QJsonObject &d, const QString &from) {
+QString draftText(const QJsonObject &d, const QString &from, const QString &mail = {}) {
     const QJsonObject quoted = d["quoted"].toObject();
     QString s = (from.isEmpty() ? QString() : "From:    " + from + "\n") + "To:      " + d["to"].toString() + " (" + d["person"].toObject()["name"].toString()
                 + ")\nSubject: " + quoted["subject"].toString() + "\nWritten " + by(d) + "\n\n";
-    for (const QString &line : quoted["text"].toString().split('\n'))
+    for (const QString &line : (mail.isEmpty() ? quoted["text"].toString() : mail).split('\n'))
         s += "  | " + line + "\n";
     return s;
 }
@@ -419,6 +429,149 @@ QString ask(const QString &question) {
     return fgets(line, sizeof line, stdin) ? QString::fromUtf8(line).trimmed().toLower() : QString();
 }
 
+// Who changed the signature last, and what the plain version doesn't show.
+QString signatureNote(const QJsonObject &answer, const Signature &signature) {
+    QString s;
+    if (const QString at = answer["changed"].toString(); !at.isEmpty()) {
+        const QString who = answer["changed_by"].toString();
+        s = QString(signature.isEmpty() ? "Without a signature; it was taken away " : "Your signature was last changed ") + (who.isEmpty() ? QString("outside Kin") : "by " + who) + ", "
+            + at.left(16).replace('T', ' ') + ".\n";
+    }
+    if (const QVector<SignatureImage> images = signature.used(); !images.isEmpty()) {
+        QStringList ids;
+        for (const SignatureImage &i : images)
+            ids << i.id;
+        s += QString("It has %1 picture%2 you can't see here, nor whether %3 damaged: ").arg(ids.size()).arg(ids.size() == 1 ? "" : "s", ids.size() == 1 ? "it is" : "one is") + ids.join(", ") + ".\n";
+    }
+    return s;
+}
+
+// What a reader may get that neither the page nor the plain text says by itself:
+// where a link goes, and the words that stand in for a picture.
+QString besides(const QJsonArray &links, const QJsonArray &alts) {
+    QString s;
+    for (const QJsonValue &l : links) {
+        if (!l["named"].toBool())
+            s += (l["text"].toString().isEmpty() ? QString("The picture") : '"' + l["text"].toString() + '"') + " links to " + l["target"].toString() + "\n";
+    }
+    for (const QJsonValue &a : alts)
+        s += "Without pictures, \"" + a["image"].toString() + "\" reads: \"" + a["text"].toString() + "\"\n";
+    return s;
+}
+
+// Opens HTML in the browser, and prints where it is for when there is none.
+int openPreview(const QString &name, const QString &html, const QString &note) {
+    QString problem;
+    const QString path = writePreview(name, html, &problem);
+    if (path.isEmpty())
+        return fail(problem);
+    out(path + "\n" + note);
+    if (qEnvironmentVariableIsSet("WAYLAND_DISPLAY") || qEnvironmentVariableIsSet("DISPLAY"))
+        QProcess::startDetached("xdg-open", {path});
+    return 0;
+}
+
+// kin preview <draft>: what kin send would hand over, with the pictures in the
+// page itself instead of beside it.
+int previewCommand(Dispatch &dispatch, const QStringList &args) {
+    if (args.size() != 1 || args[0].startsWith('-'))
+        return fail("kin preview takes one draft's id");
+    const CommandResult r = dispatch.call("outbox", {{"draft", args[0]}}), own = dispatch.call("signature", {{"images", true}});
+    if (!r.error.isEmpty() || !own.error.isEmpty())
+        return fail(r.error.isEmpty() ? own.error : r.error);
+    QString unusable;
+    const Signature signature = Signature::fromJson(own.json, &unusable);
+    if (!unusable.isEmpty())
+        return fail(unusable);
+    const QString text = r.json["drafts"][0]["quoted"]["text"].toString();
+    return openPreview("mail", mailHtml(text, signature, embedded), besides(mailLinks(text, signature), signatureAlts(signature)));
+}
+
+// kin signature …: the same commands an interface uses, with the picture read
+// here, on the client, so a server never opens a file.
+int signatureCommand(Dispatch &dispatch, QStringList args) {
+    const bool json = args.removeAll("--json") > 0;
+    const QString what = args.value(0);
+    CommandResult r;
+    const auto object = [](const QString &text, QString *error) {
+        QJsonParseError e;
+        const QJsonDocument doc = QJsonDocument::fromJson((text == "-" ? readStdin() : text).toUtf8(), &e);
+        if (!doc.isObject())
+            *error = "the signature isn't a JSON object: " + (e.error ? e.errorString() : QString("not an object"));
+        return doc.object();
+    };
+    QString error;
+    if (args.isEmpty()) {
+        r = dispatch.call("signature", {});
+        if (r.error.isEmpty() && !json) {
+            const QString plain = r.json["plain"].toString(), problem = r.json["problem"].toString();
+            QString s = plain.isEmpty() ? "There is no signature. Make one with: kin signature set --name \"Your Name\"\n" : plain + "\n";
+            for (const QJsonValue &v : r.json["images"].toArray())
+                s += "Picture " + v["id"].toString() + QString(": %1 by %2, %3 KB\n").arg(v["width"].toInt()).arg(v["height"].toInt()).arg((v["bytes"].toInt() + 1023) / 1024);
+            if (!problem.isEmpty())
+                return fail(problem);
+            out(s);
+            return 0;
+        }
+    } else if (what == "set" && args.size() > 1) {
+        QJsonObject layout;
+        if (args[1].startsWith("--")) {
+            static const QStringList known{"name", "role", "organisation", "phone", "email", "website", "address", "note", "accent", "image"};
+            QJsonObject details;
+            for (int i = 1; i < args.size(); i += 2) {
+                if (!args[i].startsWith("--") || !known.contains(args[i].mid(2)) || i + 1 >= args.size())
+                    return fail("kin signature set takes --" + known.join(", --") + ", each with a value, or one JSON object");
+                details[args[i].mid(2)] = args[i + 1];
+            }
+            layout["details"] = details;
+        } else if (args.size() == 2) {
+            layout = object(args[1], &error);
+        } else {
+            return fail("kin signature set takes one JSON object, or - to read it from stdin");
+        }
+        if (!error.isEmpty())
+            return fail(error);
+        r = dispatch.call("set-signature", {{"signature", layout}});
+    } else if (what == "image" && args.size() == 3) {
+        QFile file(args[2]);
+        if (!file.open(QIODevice::ReadOnly))
+            return fail("can't read " + args[2] + ": " + file.errorString());
+        if (file.size() > 5 * 1024 * 1024)
+            return fail(args[2] + " is over 5 MB; a picture for a signature is 200 KB at most");
+        r = dispatch.call("add-signature-image", {{"id", args[1]}, {"data", QString::fromLatin1(file.readAll().toBase64())}});
+    } else if (what == "remove-image" && args.size() == 2) {
+        r = dispatch.call("remove-signature-image", {{"id", args[1]}});
+    } else if (what == "reset" && args.size() == 1) {
+        r = dispatch.call("reset-signature", {});
+    } else if (what == "schema" && args.size() == 1) {
+        r = dispatch.call("signature-schema", {});
+        out(r.error.isEmpty() ? QString::fromUtf8(QJsonDocument(r.json).toJson(QJsonDocument::Indented)) : QString());
+        return r.error.isEmpty() ? 0 : fail(r.error);
+    } else if (what == "preview" && args.size() <= 2) {
+        QJsonObject call{{"embed_images", true}};
+        if (args.size() == 2)
+            call["signature"] = object(args[1], &error);
+        if (!error.isEmpty())
+            return fail(error);
+        r = dispatch.call("preview-signature", call);
+        if (r.error.isEmpty() && r.code == 0 && !json)
+            return openPreview("signature", r.json["html"].toString(), besides(r.json["links"].toArray(), r.json["alts"].toArray()));
+    } else {
+        return fail("kin signature takes set, image <id> <file>, remove-image <id>, preview, reset or schema; see kin --help");
+    }
+    if (!r.error.isEmpty())
+        return fail(r.error);
+    const QJsonObject said = r.json;
+    QString lines = said["reason"].toString(said["echo"].toString()) + '\n';
+    if (const QJsonArray errors = said["errors"].toArray(); errors.size() > 1) {
+        lines = "Signature not changed:\n";
+        for (const QJsonValue &v : errors)
+            lines += "  " + v["field"].toString() + ": " + v["message"].toString() + '\n';
+    }
+    out(printed(r.json, json, lines));
+    return r.code;
+}
+
 // kin send <draft>: the one command that sends. It wants a person at a real
 // terminal, shows the mail as it will go, and asks. There is no flag for yes.
 int sendCommand(Dispatch &dispatch, const QStringList &args) {
@@ -455,12 +608,21 @@ int sendCommand(Dispatch &dispatch, const QStringList &args) {
             return fail("this can't be sent: " + problem);
         if (const QString off = mailOff(dispatch.settings()); !off.isEmpty())
             return fail(off);
-        out(draftText(draft, dispatch.settings().mailFrom.trimmed()) + "\n");
+        const CommandResult own = dispatch.call("signature", {{"images", true}});
+        if (!own.error.isEmpty())
+            return fail(own.error);
+        QString unusable;
+        const Signature signature = Signature::fromJson(own.json, &unusable);
+        if (!unusable.isEmpty())
+            return fail("this can't be sent: " + unusable);
+        const QString text = draft["quoted"].toObject()["text"].toString();
+        out(draftText(draft, dispatch.settings().mailFrom.trimmed(), mailText(text, signature)) + "\n"
+            + signatureNote(own.json, signature) + besides(mailLinks(text, {}), signatureAlts(signature)) + "It also goes as HTML; kin preview " + draft["id"].toString() + " shows that.\n\n");
         if (ask("A sent mail can't be unsent. Type send to send it, or anything else to leave it: ") != "send") {
             out("Nothing was sent. The draft is still in the outbox.\n");
             return 1;
         }
-        const CommandResult sent = sendMail(dispatch, draft);
+        const CommandResult sent = sendMail(dispatch, draft, own.json);
         if (!sent.error.isEmpty())
             return fail(sent.error);
         out(sent.json["reason"].toString() + "\n");
@@ -616,7 +778,7 @@ bool wantsWindow(const QStringList &args) {
 }
 
 bool isCommand(const QStringList &args) {
-    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "send", "tell", "import", "jobs", "skill", "mcp", "serve", "token", "health", "backup"}.contains(args.first()));
+    return !args.isEmpty() && (positionals().contains(args.first()) || QStringList{"private", "send", "preview", "signature", "tell", "import", "jobs", "skill", "mcp", "serve", "token", "health", "backup"}.contains(args.first()));
 }
 
 int runCli(const QStringList &args) {
@@ -652,6 +814,10 @@ int runCli(const QStringList &args) {
         return privateCommand(dispatch, args.mid(1));
     if (command == "send")
         return sendCommand(dispatch, args.mid(1));
+    if (command == "preview")
+        return previewCommand(dispatch, args.mid(1));
+    if (command == "signature")
+        return signatureCommand(dispatch, args.mid(1));
     if (command == "tell")
         return tellCommand(dispatch, args.mid(1));
     if (command == "jobs")
