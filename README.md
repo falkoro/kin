@@ -478,9 +478,9 @@ Many organizations have turned off SMTP sign-in. `kin-graph`, installed next to
 `kin`, takes msmtp's place there: it hands each mail to Microsoft Graph, which
 also puts it in Sent Items. It signs in as an app of its own, without a browser
 and without you, so it also works on a computer with no screen. It needs a work
-or school account and, once, someone who may manage Entra ID and Exchange Online
-(at least the Exchange Administrator role). Personal outlook.com accounts and the
-national clouds don't work with it.
+or school account and, once, someone with two roles in Entra ID: Cloud Application
+Administrator for steps 1 and 2, and Exchange Administrator for step 3. Personal
+outlook.com accounts and the national clouds don't work with it.
 
 An assistant can do steps 1 to 6 with you. Step 7 is yours. The addresses and
 ids below are made up.
@@ -493,20 +493,40 @@ permissions, remove `User.Read` and add nothing: `Mail.Send` granted here would
 let the app send as *everyone* in the organization. Step 3 grants it for your
 mailbox alone.
 
-**2. Give it a certificate.** On the computer that sends:
+**2. Give it a certificate.** On the computer that sends, make it in a new folder
+that only you can open:
 
 ```sh
-mkdir -p ~/.config/kin && cd ~/.config/kin
-(umask 077; openssl req -x509 -newkey rsa:3072 -nodes -days 365 -subj /CN=kin-graph -keyout graph.pem -out graph.crt && cat graph.crt >> graph.pem)
+mkdir -p ~/.config/kin && mkdir -m 700 ~/.config/kin/new &&
+(umask 077; cd ~/.config/kin/new && openssl req -x509 -newkey rsa:3072 -nodes -days 365 -subj /CN=kin-graph -keyout graph.pem -out graph.crt && cat graph.crt >> graph.pem)
 ```
 
-Upload `graph.crt`, never `graph.pem`, under Certificates & secrets →
-Certificates. `graph.pem` holds the private key: it stays here, mode 600. After a
-year, make and upload a new one.
+Upload `new/graph.crt`, never `graph.pem`, under Certificates & secrets →
+Certificates. `graph.pem` holds the private key: it stays on this computer, mode
+600. Then put both in their place:
 
-A client secret works too: make one under Client secrets, and put its **Value**
-in a file with `(umask 077; cat > ~/.config/kin/graph-secret)`, paste, Enter,
-Ctrl+D. Don't paste it into a chat with an assistant.
+```sh
+cd ~/.config/kin && mv new/graph.pem new/graph.crt . && rmdir new
+```
+
+If there was a `graph.pem` already, this replaces it, and it stays in use until
+then. Make sure first that nothing but Kin uses it. Once step 6 works, delete the
+old certificate in Entra ID. The same steps renew it, once a year. If
+`mkdir` says that `new` exists, an earlier try stopped halfway: look what is in it
+before you remove it.
+
+A client secret works too. Make one under Client secrets, run this, paste its
+**Value**, and press Enter and Ctrl+D. Don't paste it into a chat with an
+assistant.
+
+```sh
+mkdir -p ~/.config/kin && mkdir -m 700 ~/.config/kin/new &&
+(umask 077; cat > ~/.config/kin/new/graph-secret) &&
+cd ~/.config/kin && mv new/graph-secret . && rmdir new
+```
+
+If kin-graph ever says that one of these files isn't closed to everyone else,
+someone may have read it: make a new one instead of only running `chmod`.
 
 **3. Let it send as chosen mailboxes only.** This is Exchange Online's
 [RBAC for Applications](https://learn.microsoft.com/exchange/permissions-exo/application-rbac),
@@ -521,6 +541,12 @@ New-ServicePrincipal -AppId 00000000-aaaa-bbbb-cccc-000000000001 -ObjectId 00000
 New-ManagementScope -Name "Kin senders" -RecipientRestrictionFilter "UserPrincipalName -eq 'robin@mail.example'"
 New-ManagementRoleAssignment -Name "Kin sends" -App 00000000-aaaa-bbbb-cccc-000000000001 -Role "Application Mail.Send" -CustomResourceScope "Kin senders"
 ```
+
+If Exchange says to run `Enable-OrganizationCustomization` first, as it can in a
+small or new organization, stop there. That command changes the whole
+organization, so it is up to the organization's administrator; an assistant asks
+first and never runs it on its own. It is needed once. After it, repeat the
+command that failed.
 
 For a second mailbox, add `-or UserPrincipalName -eq 'sales@mail.example'` to the
 filter. Test it with your mailbox, and with a colleague's:
@@ -581,6 +607,12 @@ It should be in your inbox and in Sent Items. If Kin says it isn't sent, it also
 says what to do, and you can send it again. `kin forget "Robin Test" --yes`
 cleans up.
 
+**If Kin isn't sure a mail was sent,** wait a few minutes, then look in Sent Items
+and also in Drafts. Microsoft takes a mail in first, keeps it in Drafts, and moves
+it to Sent Items once it is on its way. In either folder, it was accepted: answer
+`sent`, and don't send it again, also not from Drafts. Only when it is in neither
+after a few minutes, answer `not sent`.
+
 **To withdraw access,** delete the app registration in Entra ID: that also takes
 away what it may do in Exchange. To replace a lost computer's certificate or
 secret only, delete that one under Certificates & secrets. A sign-in from before
@@ -611,8 +643,9 @@ and they are no longer going quiet. Undo can't unsend a mail, and says so.
 - **Kin isn't sure.** When the computer or the mail program stops halfway, or
   the program ends with an error that doesn't rule out that the mail went, the
   draft is marked unsure and can't be sent again until you say what happened.
-  Look in your Sent folder, then press Shift+S or run `kin send` again to
-  answer. Some providers don't put mail sent this way in Sent; msmtp's own log
+  Look in your Sent folder (with Microsoft 365, after a few minutes, and
+  [in Drafts too](#send-through-microsoft-365)), then press Shift+S or run
+  `kin send` again to answer. Some providers don't put mail sent this way in Sent; msmtp's own log
   (`logfile`) also tells you.
 - **Not interested.** Someone with that status can't be mailed until you change
   it. An agent may set it, but only you can take it back.

@@ -244,7 +244,7 @@ one mail, and posts the mail to `/users/<sender>/sendMail`.
 |---|---|---|
 | Graph answered 202 | 0 | gone |
 | wrong arguments | 64 | stays |
-| the mail isn't one it sends; Graph answered 400 or 413 | 65 | stays |
+| the mail isn't one it sends, or is over 3,000,000 bytes; Graph answered 400 or 413 | 65 | stays |
 | no connection, or the sign-in service is down; Graph answered 429 | 69 | stays |
 | the sender isn't allowed; the sign-in is refused; Graph answered 401 or 403 | 77 | stays |
 | the settings or the key are wrong; Graph answered 404 | 78 | stays |
@@ -252,11 +252,16 @@ one mail, and posts the mail to `/users/<sender>/sendMail`.
 
 The mail goes out once. Nothing is retried, no redirect is followed, and each
 request has a connection of its own. Qt sends some requests again by itself when a
-connection drops, and which ones differs per version, so the body is one that can't
-be read twice (`src/onceonly.h`); whether Qt took any of it also tells "never left"
-from "unsure". All the waiting together ends well within Kin's 2 minutes. There is
-no setting for another server: the tests use `kin-graph-test`, the same source built
-with one, which talks to 127.0.0.1 only and is never installed.
+connection drops, and which ones differs per version, so the body is one that
+can't be read twice (`src/onceonly.h`); whether Qt took any of it also tells
+"never left" from "unsure". After 100 seconds the program ends wherever it hangs,
+well within Kin's 2 minutes: with 69 when it hadn't begun to hand over the mail,
+and with 75 from then on. Graph takes 4 MB a request, and the mail goes in base64,
+so a larger one than 3,000,000 bytes is refused before the sign-in. A mail that
+Graph took waits in Drafts before it is in Sent Items, so an unsure one says to
+look in both, after a few minutes. There is no setting for another server: the
+tests use `kin-graph-test`, the same source built with one, which talks to
+127.0.0.1 only and is never installed.
 
 **Undo.** A sent mail can't be unsent, so its change can't be undone, and undoing
 the draft's own change doesn't bring it back. **Merge** moves drafts along and

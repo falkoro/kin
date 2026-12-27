@@ -58,6 +58,7 @@ if(BUILD_TESTING)
   add_executable(kin-graph-test src/kingraph.cpp)
   target_link_libraries(kin-graph-test PRIVATE kin_core)
   target_compile_definitions(kin-graph-test PRIVATE KIN_GRAPH_TEST)
+  add_library(slow_lookup MODULE tests/slow_lookup.cpp)
 
   # The core without a window: files, writes, undo, the server's parts.
   add_executable(core_tests tests/core_tests.cpp)

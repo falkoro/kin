@@ -29,9 +29,13 @@
 #include <QTimer>
 #include <QUuid>
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <sys/stat.h>
 #include <sysexits.h>
+#include <thread>
 #include <unistd.h>
 
 #include "mail.h"
@@ -43,21 +47,32 @@ namespace {
 
 // Together well within mailTimeoutSeconds, after which Kin gives up on us.
 const int commandSeconds = 20, signInSeconds = 20, sendSeconds = 50;
+const int runSeconds = 100;   // and this for all of it, whatever it hangs on
+
+// Graph takes 4 MB a request, and the mail goes in base64: 4 bytes for every 3.
+// learn.microsoft.com/graph/use-the-api
+const qsizetype mostBytes = 3000000;
+
+// Graph answers first, keeps the mail in Drafts, and moves it to Sent Items
+// once it is on its way. Kin's "Look in your Sent folder" comes after this.
+// learn.microsoft.com/graph/outlook-things-to-know-about-send-mail
+#define LOOK_LATER "; wait a few minutes, then look in Sent Items and also in Drafts, where a mail waits before it goes out"
 
 // Why it ends here. One sentence without its full stop, as Kin puts it in one
 // of its own, and never a secret, a token or a piece of the mail.
 struct Stop { int code; QString why; };
 
-struct Service { QString signIn, graph; double seconds = 1; };
+struct Service { QString signIn, graph; double seconds = 1, runSeconds = ::runSeconds; };
 
 #ifdef KIN_GRAPH_TEST
 // Only in kin-graph-test, which is never installed: kin-graph itself has no way
-// to be pointed elsewhere. This one talks to this computer and nothing else.
+// to be pointed elsewhere. This one talks to this computer, or to a name that
+// can't exist, and nothing else.
 Service service() {
     const Service s{qEnvironmentVariable("KIN_GRAPH_TEST_SIGN_IN"), qEnvironmentVariable("KIN_GRAPH_TEST_GRAPH"),
-                    qEnvironmentVariable("KIN_GRAPH_TEST_SPEED", "1").toDouble()};
+                    qEnvironmentVariable("KIN_GRAPH_TEST_SPEED", "1").toDouble(), qEnvironmentVariable("KIN_GRAPH_TEST_RUN", "100").toDouble()};
     for (const QString &url : {s.signIn, s.graph})
-        if (QUrl(url).host() != "127.0.0.1")
+        if (const QString host = QUrl(url).host(); host != "127.0.0.1" && host != "nowhere.invalid")
             throw Stop{EX_USAGE, "the test program only talks to 127.0.0.1"};
     if (const QString trusted = qEnvironmentVariable("KIN_GRAPH_TEST_TRUST"); !trusted.isEmpty()) {
         QSslConfiguration tls = QSslConfiguration::defaultConfiguration();
@@ -71,6 +86,29 @@ Service service() {
     return {"https://login.microsoftonline.com", "https://graph.microsoft.com"};
 }
 #endif
+
+// Whoever changes it first decides: a mail that may be on its way is never
+// called "not sent", and once the time is up none goes on its way.
+enum Stage { Before, Sending, TooLate };
+std::atomic<Stage> stage = Before;
+
+bool enter(Stage next) {
+    Stage now = Before;
+    return stage.compare_exchange_strong(now, next);
+}
+
+// Ends the program when its time is up, also when it hangs somewhere that has
+// no limit of its own, such as a name lookup or stdin.
+void endAfter(double seconds) {
+    std::thread([seconds] {
+        std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+        const bool before = enter(TooLate);
+        const char *why = before ? "kin-graph ran out of time before the mail left, so nothing was sent; check this computer's connection and try again\n"
+                                 : "kin-graph ran out of time while it gave Microsoft Graph the mail" LOOK_LATER "\n";
+        [[maybe_unused]] const auto written = write(STDERR_FILENO, why, strlen(why));
+        _exit(before ? EX_UNAVAILABLE : EX_TEMPFAIL);
+    }).detach();
+}
 
 struct Config {
     QString path, tenant, client, secretFile, secretCommand, certificate;
@@ -294,7 +332,7 @@ QString senderOf(const QByteArray &message, const QString &recipient, const QStr
     throw Stop{EX_NOPERM, sender + " isn't one of the senders in graph.toml"};
 }
 
-QString send(const QString &recipient) {
+QString send(const QString &recipient, const Service &to) {
     if (!isMailAddress(recipient))
         throw Stop{EX_USAGE, "the recipient isn't one plain e-mail address"};
     QFile in;
@@ -303,12 +341,16 @@ QString send(const QString &recipient) {
     QByteArray message = in.readAll().replace("\r\n", "\n");
     const Config config = readConfig();
     const QString sender = senderOf(message, recipient, config.senders);
-    const Service to = service();
+    message.replace("\n", "\r\n");
+    if (message.size() > mostBytes)
+        throw Stop{EX_DATAERR, "the mail is larger than the 3 MB that Microsoft Graph takes, pictures and all; make it smaller"};
     const QByteArray token = signIn(config, to);
+    if (!enter(Sending))
+        throw Stop{EX_UNAVAILABLE, "kin-graph ran out of time before the mail left"};
 
     // learn.microsoft.com/graph/api/user-sendmail
     const Answer a = post(to.graph + "/v1.0/users/" + QString::fromLatin1(QUrl::toPercentEncoding(sender, "@")) + "/sendMail", "text/plain", token,
-                          message.replace("\n", "\r\n").toBase64(), sendSeconds * to.seconds);
+                          message.toBase64(), sendSeconds * to.seconds);
     static const QRegularExpression plain("\\A[A-Za-z_]{1,60}\\z");
     const QString code = QJsonDocument::fromJson(a.body)["error"]["code"].toString();
     const QString graph = "Microsoft Graph" + (plain.match(code).hasMatch() ? " (" + code + ")" : QString());
@@ -318,23 +360,23 @@ QString send(const QString &recipient) {
     case 401: throw Stop{EX_NOPERM, graph + " didn't accept the sign-in; run kin-graph --check"};
     case 403: throw Stop{EX_NOPERM, graph + " doesn't let this app send as " + sender + "; give it Mail.Send for that mailbox, which can take two hours to work"};
     case 404: throw Stop{EX_CONFIG, graph + " knows no mailbox " + sender + "; the sender must be the name the mailbox signs in with"};
-    case 413: throw Stop{EX_DATAERR, graph + " says the mail is too large; make it shorter"};
+    case 413: throw Stop{EX_DATAERR, graph + " says the mail is too large; make it smaller"};
     case 429: throw Stop{EX_UNAVAILABLE, graph + " is getting too many requests; try again in " + (a.retryAfter > 60 ? QString("%1 minutes").arg((a.retryAfter + 59) / 60) : QString("a minute"))};
     case 0:
         if (!a.taken)
             throw Stop{EX_UNAVAILABLE, "Microsoft Graph " + a.trouble + ", so nothing was sent; check this computer's connection and try again"};
-        throw Stop{EX_TEMPFAIL, "Microsoft Graph " + a.trouble + " after it was given the mail"};
-    default: throw Stop{EX_TEMPFAIL, graph + QString(" was given the mail and answered with status %1, which doesn't say whether it went").arg(a.status)};
+        throw Stop{EX_TEMPFAIL, "Microsoft Graph " + a.trouble + " after it was given the mail" LOOK_LATER};
+    default: throw Stop{EX_TEMPFAIL, graph + QString(" was given the mail, but its answer (status %1) doesn't say whether it went" LOOK_LATER).arg(a.status)};
     }
 }
 
-QString check() {
+QString check(const Service &service) {
     const Config config = readConfig();
     QString name, sender;
     const QString from = ClientSettings::read(ClientSettings::defaultPath()).mailFrom;
     if (!from.trimmed().isEmpty() && (!parseFrom(from, &name, &sender) || !config.senders.contains(sender, Qt::CaseInsensitive)))
         throw Stop{EX_NOPERM, "from under [mail] in kin.toml isn't one of the senders in graph.toml"};
-    const QByteArray token = signIn(config, service());
+    const QByteArray token = signIn(config, service);
 
     QStringList said = {"Settings: " + config.path + " is in order. It allows: " + config.senders.join(", ") + ".",
                         sender.isEmpty() ? "Kin: from under [mail] in kin.toml isn't set yet." : "Kin: it sends as " + sender + ", which is allowed.",
@@ -370,23 +412,28 @@ int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     QNetworkProxyFactory::setUseSystemConfiguration(true);
     const QStringList args = app.arguments().mid(1);
+    int code = 0;
     try {
+        const Service to = service();
+        endAfter(to.runSeconds);
         // --check and the like only stand alone: with Kin's "-i address" after
         // them, their exit code 0 would read as "sent".
         QString said;
         if (args.size() == 2 && args[0] == "-i")
-            said = send(args[1]);
+            said = send(args[1], to);
         else if (args == QStringList{"--check"})
-            said = check();
+            said = check(to);
         else if (args == QStringList{"--version"})
             said = "kin-graph " KIN_VERSION;
         else
             throw Stop{EX_USAGE, "kin-graph takes \"-i <address>\" with a mail on stdin, as Kin runs it, or --check or --version alone"};
         if (!said.isEmpty())
             printf("%s\n", qPrintable(said));
-        return 0;
     } catch (const Stop &stop) {
         fprintf(stderr, "%s\n", qPrintable(stop.why));
-        return stop.code;
+        code = stop.code;
     }
+    // Not by way of exit(), where Qt waits for a name lookup that hangs.
+    fflush(nullptr);
+    _exit(code);
 }

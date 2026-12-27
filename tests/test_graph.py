@@ -39,6 +39,7 @@ Content-Transfer-Encoding: quoted-printable
 
 A body nobody may repeat =E2=82=AC
 """
+LOOK = "; wait a few minutes, then look in Sent Items and also in Drafts"
 NOT_SENT = {64, 65, 66, 67, 68, 69, 77, 78}
 
 
@@ -130,9 +131,15 @@ class Send(Base):
         self.assertEqual(self.fake.sent()[1][3], body)
 
     def test_large(self):
-        mail = MAIL + ("x" * 70 + "\n") * 50000
+        """Up to what fits in Graph's 4 MB, counted with the line ends and base64 it goes in."""
+        mail = MAIL + ("x" * 70 + "\n") * 41000
+        mail += "y" * (3000000 - len(mail) - mail.count("\n"))
+        self.ends(65, "3 MB", stdin=mail + "y")
+        self.ends(65, "3 MB", stdin=(mail + "y").replace("\n", "\r\n"))
+        self.assertEqual(self.fake.connections, 0)
         self.ends(0, stdin=mail)
         self.assertEqual(base64.b64decode(self.fake.sent()[0][3]), mail.replace("\n", "\r\n").encode())
+        self.assertEqual(len(self.fake.sent()[0][3]), 4000000)
         self.fake.graph = "drop body"
         self.ends(75, stdin=mail)
         self.assertEqual(len(self.fake.sent()), 2)
@@ -157,7 +164,7 @@ class Send(Base):
         unsure = (200, 201, 204, 304, 405, 408, 409, 418, 500, 502, 503, 504, 509)
         for status in unsure:
             self.fake.graph = (status, None if status in (204, 304) else error("Oops"), {"Retry-After": "0"})
-            self.ends(75, str(status))
+            self.ends(75, f"status {status}", LOOK)
         self.assertEqual(len(self.fake.sent()), len(refused) + 3 + len(unsure))
 
     def test_no_clear_answer(self):
@@ -182,14 +189,47 @@ class Send(Base):
         for how in ("stall headers", "stall read"):
             before, start = len(self.fake.sent()), time.time()
             self.fake.graph = how
-            self.ends(75, "didn't answer in time")
+            self.ends(75, "didn't answer in time", LOOK)
             self.assertLess(time.time() - start, 12)
             self.assertEqual(len(self.fake.sent()), before + 1)
         self.fake.sign_in = "stall read"
         self.ends(69, "didn't answer in time")
         source = (pathlib.Path(__file__).parent.parent / "src/kingraph.cpp").read_text()
         waits = [int(n) for n in re.search(r"const int commandSeconds = (\d+), signInSeconds = (\d+), sendSeconds = (\d+);", source).groups()]
-        self.assertLessEqual(sum(waits), 100)
+        whole = int(re.search(r"const int runSeconds = (\d+);", source).group(1))
+        self.assertLess(sum(waits), whole)
+        self.assertLessEqual(whole, 110)
+
+    def test_time_is_up(self):
+        """The limit on the whole run, wherever it hangs."""
+        def ends(code, says, **stdin):
+            start = time.time()
+            r = subprocess.run([BUILD / self.program, "-i", "sanne@acme.example"], capture_output=True, env=self.env, timeout=60, **stdin)
+            self.assertEqual(r.returncode, code, r.stderr)
+            self.assertIn(says, r.stderr.decode())
+            self.assertLess(time.time() - start, 15)
+        self.env["KIN_GRAPH_TEST_RUN"] = "2"
+        read, write = os.pipe()   # a mail that never comes to an end
+        ends(69, "nothing was sent", stdin=read)
+        os.close(read)
+        os.close(write)
+        self.fake.sign_in = "stall read"
+        ends(69, "nothing was sent", input=MAIL.encode())
+        self.assertEqual(self.fake.sent(), [])
+        self.fake.sign_in, self.fake.graph = (200, OK, {}), "stall read"
+        ends(75, LOOK, input=MAIL.encode())
+        self.assertEqual(len(self.fake.sent()), 1)
+
+    def test_name_lookup_hangs(self):
+        """With DNS that says nothing, it ends when its own limits say so and
+        not when the lookup gives up, which here takes 30 seconds."""
+        self.env["LD_PRELOAD"] = str(next(BUILD.glob("*slow_lookup.so")))
+        for sign_in, graph in (("http://nowhere.invalid", self.fake.url), (self.fake.url, "http://nowhere.invalid")):
+            self.point(sign_in, graph, speed="0.05")
+            start = time.time()
+            self.ends(69, "didn't answer in time")
+            self.assertLess(time.time() - start, 15)
+        self.assertEqual(self.fake.sent(), [])
 
     def test_graph_out_of_reach(self):
         """Before the mail leaves, it certainly wasn't sent."""
@@ -451,7 +491,7 @@ class Chain(Base):
             code, said = self.send(draft)
             self.assertEqual(code, 1)
             self.assertIn("isn't sure", said)
-            self.assertIn("Look in your Sent folder", said)
+            self.assertRegex(said, LOOK + r"[^.;]*\. Look in your Sent folder before you do anything else\.")
             self.assertEqual(next(d["state"] for d in self.outbox() if d["id"] == draft), "unsure")
             time.sleep(0.2)
             self.assertEqual(len(self.fake.sent()), before + 1)
