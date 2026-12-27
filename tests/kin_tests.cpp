@@ -928,7 +928,7 @@ private slots:
         QTRY_VERIFY(o.w->find("call")->property("text").toString().contains("Wants"));
         o.key('u');
         QTRY_VERIFY(o.board.file("people/sanne-bakker.md").contains("- Wants: about 25 seats"));
-        QVERIFY(!o.board.file("people/sanne-bakker.md").contains("quote for 40 seats ("));
+        QTRY_VERIFY(!o.board.file("people/sanne-bakker.md").contains("quote for 40 seats ("));
         QVERIFY(o.board.file("people/sanne-bakker.md").contains("Send quote for 40 seats"));
     }
 
